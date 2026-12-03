@@ -124,7 +124,8 @@ async def apply_overview_comment_cleanup(
 
 def plan_pr_cleanup(
     *,
-    detached_dependents: frozenset[int],
+    deleted_head_ids: set[str],
+    detached_dependents: set[int],
     observation: RepoFacts,
     state: WithPR,
 ) -> tuple[PRRefUpdate | None, CleanupAction | None]:
@@ -137,8 +138,12 @@ def plan_pr_cleanup(
         item
         for item in observed_dependents
         if item.number not in detached_dependents
-        # GitHub can never reopen a closed PR whose head branch is gone, so its base is free.
-        and (item.state == "open" or item.head_branch_exists)
+        # A closed PR may share its head with a newer PR. Deleting the ref frees every
+        # closed PR using it, including ones without a saved link.
+        and (
+            item.state == "open"
+            or (item.head_branch_exists and item.head_branch_id not in deleted_head_ids)
+        )
     )
     # A full page may hide another dependent, so it also fails closed.
     blockers = dependents[:1] or observed_dependents[PR_PAGE_SIZE - 1 : PR_PAGE_SIZE]

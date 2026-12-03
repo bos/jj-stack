@@ -406,42 +406,26 @@ async def _run_tracked_pr_cleanup_pass(cleanup_pass: _CleanupPass) -> None:
         remote_name=cleanup_pass.remote.name,
         state=prepared_cleanup.state,
     )
-    # A dependent PR stops needing its base once this pass deletes its head branch or retargets
-    # it to trunk, so each round can free the branches below the previous round's PRs. Applying
-    # rounds in order cleans a stack from the top down.
-    preflights: dict[ChangeId, CleanupPreflight] = {}
-    cleanup_order: list[ChangeId] = []
-    detached_dependents = prepared_cleanup.preview_detached_dependents
-    pending = tuple(candidates)
-    while pending:
-        for change_id in pending:
-            preflights[change_id] = _preflight_tracked_pr_cleanup(
-                detached_dependents=detached_dependents,
-                initial_observation=observation,
-                change_id=change_id,
-                prepared_cleanup=prepared_cleanup,
-            )
-        planned = {
-            change_id: plan
-            for change_id in pending
-            if isinstance(plan := preflights[change_id], PRCleanup)
-        }
-        cleanup_order.extend(planned)
-        pending = tuple(change_id for change_id in pending if change_id not in planned)
-        freed = frozenset(
-            plan.pr.number
-            for plan in planned.values()
-            if plan.update is not None or plan.pr.state == "open"
+    stack_blockers: dict[int, CleanupAction] = {}
+    preflights = _plan_cleanup(prepared_cleanup, observation, stack_blockers)
+    stacks, overview_comments = await _observe_cleanup_secondary_facts(
+        github_client=github_client,
+        pr_numbers=[
+            plan.pr.number for plan in preflights.values() if isinstance(plan, PRCleanup)
+        ],
+    )
+    while True:
+        blockers, removable_stacks = plan_github_stack_cleanup(
+            pr_numbers=tuple(
+                plan.pr.number for plan in preflights.values() if isinstance(plan, PRCleanup)
+            ),
+            stacks=stacks,
         )
-        if freed <= detached_dependents:
+        if not blockers:
             break
-        detached_dependents |= freed
-    cleanup_order.extend(pending)
-    eligible_pr_numbers = [
-        candidates[change_id].pr_identity.pr_number
-        for change_id in cleanup_order
-        if isinstance(preflights[change_id], PRCleanup)
-    ]
+        # A skipped deletion cannot free its base. Replan before mutating any stack or branch.
+        stack_blockers.update(blockers)
+        preflights = _plan_cleanup(prepared_cleanup, observation, stack_blockers)
     open_plans = {
         change_id: preflight
         for change_id, preflight in preflights.items()
@@ -460,14 +444,6 @@ async def _run_tracked_pr_cleanup_pass(cleanup_pass: _CleanupPass) -> None:
             (change_id, replace(plan, close_to=trunk_branch))
             for change_id, plan in open_plans.items()
         )
-    stacks, overview_comments = await _observe_cleanup_secondary_facts(
-        github_client=github_client,
-        pr_numbers=eligible_pr_numbers,
-    )
-    stack_blockers, removable_stacks = plan_github_stack_cleanup(
-        pr_numbers=tuple(eligible_pr_numbers),
-        stacks=stacks,
-    )
     for stack in removable_stacks:
         cleanup_pass.record_action(
             await apply_github_stack_removal(
@@ -476,18 +452,53 @@ async def _run_tracked_pr_cleanup_pass(cleanup_pass: _CleanupPass) -> None:
                 stack=stack,
             )
         )
-    for change_id in cleanup_order:
-        candidate = candidates[change_id]
+    for change_id, preflight in preflights.items():
         stop_after_failure = await _cleanup_tracked_pr(
             cleanup_pass,
-            preflight=preflights[change_id],
-            candidate=candidate,
+            preflight=preflight,
+            candidate=candidates[change_id],
             change_id=change_id,
-            stack_blocker=stack_blockers.get(candidate.pr_identity.pr_number),
             overview_comments=overview_comments,
         )
         if stop_after_failure:
             break
+
+
+def _plan_cleanup(
+    prepared: PreparedCleanup,
+    observation: RepoFacts,
+    stack_blockers: dict[int, CleanupAction],
+) -> dict[ChangeId, CleanupPreflight]:
+    """Plan cleanup in rounds so branches are removed before the bases they free."""
+
+    ordered: dict[ChangeId, CleanupPreflight] = {}
+    detached = set(prepared.preview_detached_dependents)
+    deleted_head_ids: set[str] = set()
+    pending = tuple(prepared.candidates)
+    while pending:
+        blocked: dict[ChangeId, CleanupPreflight] = {}
+        for change_id in pending:
+            number = prepared.candidates[change_id].pr_identity.pr_number
+            plan = stack_blockers.get(number) or _preflight_tracked_pr_cleanup(
+                deleted_head_ids=deleted_head_ids,
+                detached_dependents=detached,
+                initial_observation=observation,
+                change_id=change_id,
+                prepared_cleanup=prepared,
+            )
+            if not isinstance(plan, PRCleanup):
+                blocked[change_id] = plan
+                continue
+            ordered[change_id] = plan
+            if plan.update is not None or plan.pr.state == "open":
+                detached.add(plan.pr.number)
+            if plan.update is not None and plan.pr.head_branch_id is not None:
+                deleted_head_ids.add(plan.pr.head_branch_id)
+        if len(blocked) == len(pending):
+            ordered.update(blocked)
+            break
+        pending = tuple(blocked)
+    return ordered
 
 
 async def _observe_cleanup_secondary_facts(
@@ -520,7 +531,6 @@ async def _cleanup_tracked_pr(
     preflight: CleanupPreflight,
     candidate: TrackedPR,
     change_id: ChangeId,
-    stack_blocker: CleanupAction | None,
     overview_comments: dict[int, GithubIssueComment | None],
 ) -> bool:
     """Apply one planned cleanup, returning whether a partial failure must stop the pass."""
@@ -534,9 +544,6 @@ async def _cleanup_tracked_pr(
         return False
     pr = preflight.pr
     pr_label = format_pr_label(pr.number, url=pr.html_url)
-    if stack_blocker is not None:
-        record_action(stack_blocker)
-        return False
     overview_comment = overview_comments[identity.pr_number]
     if preflight.close_to is not None:
         trunk_branch = preflight.close_to
@@ -571,7 +578,8 @@ async def _cleanup_tracked_pr(
 
 def _preflight_tracked_pr_cleanup(
     *,
-    detached_dependents: frozenset[int],
+    deleted_head_ids: set[str],
+    detached_dependents: set[int],
     initial_observation: RepoFacts,
     change_id: ChangeId,
     prepared_cleanup: PreparedCleanup,
@@ -592,6 +600,7 @@ def _preflight_tracked_pr_cleanup(
             t"{ui.cmd(f'jj-stack cleanup --pull-request {pr.number} --close')}",
         )
     update, blocker = plan_pr_cleanup(
+        deleted_head_ids=deleted_head_ids,
         detached_dependents=detached_dependents,
         observation=initial_observation,
         state=state,

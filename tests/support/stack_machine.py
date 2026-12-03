@@ -1100,7 +1100,7 @@ class StackMachine(RuleBasedStateMachine):
         expected = (
             3
             if conflicts & self.submitted.keys()
-            else int(any(self.dependents(label, excluding=path) for label in self.merged(scope)))
+            else int(any(self.dependents(label) for label in self.merged(scope)))
         )
         assert code == expected, (self.last_error, output)
         if self.rebased.intersection(path):
@@ -1195,10 +1195,6 @@ class StackMachine(RuleBasedStateMachine):
         scope = self.recovery_scope(path)
         advancing = self.queue_scope() if method is None else ()
         outside = self.outside(scope, advancing=advancing)
-        blocked = any(
-            self.dependents(label, excluding=path)
-            for label in (*path[:count], *scope[len(path) :])
-        )
         refs = remote_refs(self.fake.git_dir)
         local = self.stack_commits(path)
         # Merge syncs the path once GitHub merges, so decide how that sync ends beforehand.
@@ -1211,6 +1207,7 @@ class StackMachine(RuleBasedStateMachine):
             "--pull-request",
             str(boundary.pr_identity.pr_number),
         )
+        blocked = any(self.dependents(label) for label in (*path[:count], *scope[len(path) :]))
         expected = 1 if stopped else 3 if conflicts & self.submitted.keys() else int(blocked)
         assert code == expected, (self.last_error, output)
         assert self.fake.stack_merge_requests[-1] == (

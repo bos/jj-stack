@@ -1706,7 +1706,7 @@ def _pr_fields_fragment() -> str:
           headRefName
           headRefOid
           headRef {
-            name
+            id
           }
           headRepositoryOwner {
             login

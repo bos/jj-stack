@@ -66,6 +66,22 @@ def test_cleanup_requires_sync_after_an_external_squash_merge(machine: StackMach
     machine.sync_path(0)
 
 
+def test_merge_cleans_up_a_base_after_deleting_a_reused_head(machine: StackMachine) -> None:
+    machine.start(size=2, submitted=True)
+    machine.ok("unstack")
+    closed = machine.pr("c2")
+    machine.drift("closed_pr", "c2")
+    machine.cleanup_label("c2")
+    machine.submit_path(0)
+    replacement = machine.pr("c2")
+    assert replacement.number != closed.number
+    assert replacement.head_ref == closed.head_ref
+    assert closed.base_ref == machine.pr("c1").head_ref
+
+    machine.approve(machine.paths[0])
+    machine.merge_path(0, 2, "squash")
+
+
 def test_partial_rebase_merge_preserves_surviving_ids_and_reviews(machine: StackMachine) -> None:
     machine.start(size=4, submitted=True)
     machine.apply_edit(0, StackEditOperation("insert_after", "c4", new_label="c5"))

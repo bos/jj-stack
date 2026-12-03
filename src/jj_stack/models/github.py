@@ -144,6 +144,7 @@ class GithubPR(BaseModel):
     head: GithubPRHead
     # GitHub reports a null `headRef` once the head branch is deleted.
     head_branch_exists: bool = Field(default=True, validation_alias="headRef")
+    head_branch_id: str | None = Field(default=None, validation_alias=AliasPath("headRef", "id"))
     html_url: str = Field(validation_alias="url")
     is_draft: bool = Field(default=False, validation_alias="isDraft")
     merge_queue_entry: GithubMergeQueueEntry | None = Field(

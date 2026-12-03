@@ -108,7 +108,7 @@ class FakeGithubPR:
         return {
             "baseRefName": self.base_ref,
             "body": self.body,
-            "headRef": None if head_target is None else {"name": self.head_ref},
+            "headRef": None if head_target is None else {"id": self.head_label},
             "headRefName": self.head_ref,
             "headRefOid": self.lagging_head or self.head_sha,
             # Real GitHub reports the head repository's owner, which is a fork owner for a
