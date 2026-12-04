@@ -169,6 +169,9 @@ class GithubClientError(SummarizedError):
 
 class _GraphqlPRConnection(BaseModel):
     nodes: tuple[GithubPR, ...]
+    has_next_page: bool = Field(
+        default=False, validation_alias=AliasPath("pageInfo", "hasNextPage")
+    )
 
 
 class _GraphqlNode(BaseModel):
@@ -574,6 +577,12 @@ class GithubClient:
                 variables=ref_variables,
             )
             for alias, ref in aliases.items():
+                # A common branch name can fill the page with same-named fork PRs.
+                # Filtering those out cannot establish that the remaining PR is unique.
+                if not base and repo[alias].has_next_page:
+                    raise GithubClientError(
+                        f"GitHub returned an incomplete list of open PRs for branch {ref!r}."
+                    )
                 head_label = f"{self._repo.owner}:{ref}"
                 results[ref] = tuple(
                     pr for pr in repo[alias].nodes if base or pr.head.label == head_label
@@ -1468,6 +1477,7 @@ def _prs_by_ref_query(
                   states: {states},
                   {ref_argument}: ${name}
                 ) {{
+                  pageInfo {{ hasNextPage }}
                   nodes {{
                     ...PullRequestFields
                   }}

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from urllib.parse import urlparse
 
 import jj_stack.ui as ui
@@ -37,26 +38,33 @@ def pr_head_repo_problem(pr: GithubPR, repo: GithubRepoAddress) -> ui.Message | 
     return None
 
 
-def managed_pr_head_problem(pr: GithubPR, repo: GithubRepoAddress) -> ui.Message | None:
-    """Explain why a PR's head is not owned by this repo and branch namespace, if it is not."""
+def managed_pr_head_problem(
+    pr: GithubPR, repo: GithubRepoAddress, *, saved_heads: Mapping[str, int] | None = None
+) -> ui.Message | None:
+    """Check repo ownership and require a saved link or the configured branch prefix."""
 
     if (problem := pr_head_repo_problem(pr, repo)) is not None:
         return problem
+    if saved_heads is not None and saved_heads.get(pr.head.ref) == pr.number:
+        return None
     namespace = current_pr_branch_namespace()
     pr_number_label = format_pr_number(pr.number, url=pr.html_url)
     if not namespace.contains(pr.head.ref):
         return (
             t"Pull request {pr_number_label}'s head branch "
             t"{ui.bookmark(pr.head.ref)} is not a jj-stack PR branch; its name does not start "
-            t"with {ui.bookmark(namespace.branch_prefix)}."
+            t"with {ui.bookmark(namespace.branch_prefix)}. To link an existing PR at the "
+            t"exact commit, run {ui.cmd(f'jj-stack relink --adopt {pr.number} <change-id>')}."
         )
     return None
 
 
-def require_managed_pr_head(*, pr: GithubPR, repo: GithubRepoAddress) -> CommitId:
-    """Return the head commit of a PR owned by this repo and branch namespace."""
+def require_managed_pr_head(
+    *, pr: GithubPR, repo: GithubRepoAddress, saved_heads: Mapping[str, int] | None = None
+) -> CommitId:
+    """Return the head commit of a linked PR or one in the configured namespace."""
 
-    if (problem := managed_pr_head_problem(pr, repo)) is not None:
+    if (problem := managed_pr_head_problem(pr, repo, saved_heads=saved_heads)) is not None:
         raise CliError(problem)
     return pr.head.sha
 

@@ -6,9 +6,10 @@ from copy import deepcopy
 
 from jj_stack.errors import CliError
 from jj_stack.models.tracking import TrackingState
+from jj_stack.pr_branch_namespace import pr_branch_matches_change
 
 
-def migrate_tracking_state(raw: dict[str, object]) -> dict[str, object]:
+def migrate_tracking_state(raw: dict[str, object]) -> TrackingState:
     """Return tracking data expressed in the current schema."""
 
     version = raw.get("version")
@@ -21,9 +22,21 @@ def migrate_tracking_state(raw: dict[str, object]) -> dict[str, object]:
             hint="Upgrade jj-stack to read this tracking data.",
         )
     if version == current_version:
-        return raw
-    if version not in {6, 7}:
+        return TrackingState.model_validate(raw)
+    if version not in {6, 7, 8}:
         raise ValueError(f"unsupported tracking schema version {version}")
+    if version < 8:
+        raw = _combine_records(raw, version)
+    state = TrackingState.model_validate({**raw, "version": current_version})
+    # Older releases never linked arbitrary branches. A mismatch in those files is corruption.
+    for change_id, tracked in state.prs.items():
+        branch = tracked.pr_identity.head_ref
+        if not pr_branch_matches_change(branch, change_id):
+            raise ValueError(f"PR branch {branch!r} does not match change {change_id!r}.")
+    return state
+
+
+def _combine_records(raw: dict[str, object], version: int) -> dict[str, object]:
     migrated = deepcopy(raw)
     identities = migrated.pop("pr_identities", {} if version == 7 else None)
     baselines = migrated.pop("submitted_baselines", {})
@@ -40,7 +53,6 @@ def migrate_tracking_state(raw: dict[str, object]) -> dict[str, object]:
         change_id: {"pr_identity": identity, "submitted_baseline": baselines[change_id]}
         for change_id, identity in identities.items()
     }
-    migrated["version"] = current_version
     return migrated
 
 

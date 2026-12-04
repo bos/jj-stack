@@ -82,7 +82,7 @@ these records.
 GitHub pull requests are branch-based: every PR needs one head branch and one base branch. The
 `jj` DAG supplies neither, so `jj-stack` maintains remote branches to hold the submitted commits.
 
-The initial name is:
+For a new PR, `submit` uses this branch name pattern.
 
 ```text
 <branch-prefix>/<slug-from-subject>-<change_id.short(8)>
@@ -125,17 +125,17 @@ fetches. `view` warns when PR branches were fetched as untracked remote bookmark
 `jj-stack doctor --fix`. Commands that fetch use the configured fetch selection and do not stop
 solely because a PR bookmark is visible.
 
-A visible bookmark in the reserved namespace does not make its commit immutable for `jj-stack`
-subprocesses, so a stack can be adopted from a clone that fetched the namespace. The exception
-applies when the bookmark matches one saved PR and its submitted commit, or when the commit is
-not divergent; a divergent target outside saved tracking stays immutable, so a fetched GitHub
-rewrite is not mistaken for a local copy. Two untracked remote bookmarks pointing at the same
-commit prevent this exception, even if both are in the reserved namespace. Trunk, tags, and
-bookmarks outside the namespace still make their targets immutable. If the submitted commit and
-one local rewrite are both visible, the submitted commit is treated as the submitted snapshot
-rather than a second local candidate. Rewrites that a command has already planned run with jj's
-immutability check disabled: an immutability revset that names a namespace bookmark would
-resurrect the hidden commit it points at when jj rewrites that commit's ancestor.
+For `jj-stack` subprocesses, an untracked remote bookmark alone does not make its target
+immutable when it matches one saved PR branch and its submitted commit. This also applies to
+branches outside the reserved namespace, which ordinary fetches still include. Within the
+namespace, a nondivergent target needs no saved link. A divergent target without a matching
+link stays immutable so a fetched GitHub rewrite cannot be mistaken for a local copy.
+
+Two untracked remote bookmarks pointing at the same commit prevent this exception. Trunk, tags,
+and other untracked remote bookmarks still make their targets immutable. If the submitted commit
+and one local rewrite are both visible, only the rewrite is a local candidate. Commands disable
+jj's immutability check for rewrites they have already planned. Otherwise an immutability revset
+that names a PR bookmark could resurrect its hidden target when jj rewrites an ancestor.
 
 An unknown or mismatched bookmark creates no ownership. It remains untouched and does not block an
 independent stack. `submit` refuses to claim a colliding visible name for a new PR, while remote
@@ -186,7 +186,7 @@ through a merge queue.
 | `unstack` | Remove a GitHub stack; `--local` instead forgets local tracking. |
 | `cleanup` | Remove eligible artifacts and links; optionally close explicitly selected PRs. |
 | `checkout` | Adopt existing PRs and edit the selected change in the current workspace. |
-| `relink` | Repair one change's link to a known PR. |
+| `relink` | Link one change to an existing PR or repair its saved link. |
 | `doctor` | Diagnose setup and local leftovers; `--fix` applies the named local repairs. |
 | `in-use` | Report whether a valid tracking file exists, without creating one. |
 | `completion` | Print shell completion scripts, optionally including a `jj` alias. |
@@ -678,16 +678,26 @@ reports the extra copies or commits and does not choose between them. It validat
 selected stack and saves any new tracking before it runs `jj edit` on the exact head commit it
 observed. If the workspace move fails after adoption, a rerun observes the saved tracking and
 retries the move. The command does not rebase changes, restack descendants, or mutate PRs, and
-it leaves no PR bookmarks behind.
+it removes its temporary import ref and bookmark. When the bottom PR has a saved link, that
+link identifies the first change to pair with a PR. Earlier unlinked changes remain unlinked.
 
 `relink` replaces tracking for one change after checking that the PR is open, its head branch
-belongs to the same repo, and neither the PR nor branch is linked to another change. The branch
-name must end in the selected change's short-ID suffix. A remote commit whose header and branch
-identify another change is refused; `relink` cannot transfer a PR to a replacement change ID.
+belongs to the same repo, and neither the PR nor branch is linked to another change. A link
+inferred from the branch name requires the configured prefix and the selected change's short-ID
+suffix. A remote commit whose header and branch identify another change is refused. A matching
+saved link also identifies the PR for `relink` and `checkout`.
 
 The remote target must equal the local commit or saved baseline. `--replace-remote` waives only
-this check: it records the remote commit as the baseline so a later `submit` can replace it. It
-does not waive identity or branch checks.
+this check. It records the remote commit as the baseline so a later `submit` can replace it.
+
+`relink --adopt` can establish a saved link for a branch outside the configured namespace. The
+selected local commit, PR head, and remote branch target must agree exactly. The branch must
+head exactly one open PR and must differ from the repository's default branch. The change must
+have no saved link or already be linked to that same PR and branch. The command writes the
+ordinary saved link and submitted baseline. Subsequent commands manage the branch using the
+same rules as other saved branches. Inside the reserved namespace the change-ID suffix is still
+required. Tracking formats before version 9 must have a matching suffix on every saved branch
+because those formats could only represent branches named for their changes.
 
 `doctor` observes setup, push permission on the selected repo, GitHub Stacks API availability, and
 local leftovers from interrupted `checkout` or `sync`. It changes nothing without `--fix`; its

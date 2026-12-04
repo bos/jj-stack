@@ -21,7 +21,6 @@ from jj_stack.models.tracking import (
     TrackedPR,
     TrackingState,
 )
-from jj_stack.pr_branch_namespace import pr_branch_matches_change
 from jj_stack.state.migrations import migrate_tracking_state
 
 STATE_DIRNAME = "jj-stack"
@@ -74,8 +73,6 @@ class TrackingStore:
     ) -> None:
         """Atomically replace complete pull request records."""
 
-        for change_id, tracked in replacements.items():
-            _require_identity_matches_change(tracked.pr_identity, change_id)
         self._persist(TrackingState(prs={**self.load().prs, **replacements}))
 
     def remove_pr(self, change_id: ChangeId) -> None:
@@ -110,15 +107,11 @@ class TrackingStore:
                 f"Invalid jj-stack data in {self.path}: top level must be an object"
             )
         try:
-            raw = migrate_tracking_state(raw)
-            state = TrackingState.model_validate(raw)
-            for change_id, tracked in state.prs.items():
-                _require_identity_matches_change(tracked.pr_identity, change_id)
+            return migrate_tracking_state(raw)
         except (ValidationError, ValueError) as error:
             raise self._invalid_state_error(
                 f"Invalid jj-stack data in {self.path}: {error}"
             ) from error
-        return state
 
     def _persist(self, state: TrackingState) -> None:
         rendered = state.model_dump_json(exclude_none=True, indent=2) + "\n"
@@ -166,11 +159,6 @@ def _fsync_directory(directory: Path) -> None:
         os.fsync(fd)
     finally:
         os.close(fd)
-
-
-def _require_identity_matches_change(identity: PRIdentity, change_id: ChangeId) -> None:
-    if not pr_branch_matches_change(identity.head_ref, change_id):
-        raise ValueError(f"PR branch {identity.head_ref!r} does not match change {change_id!r}.")
 
 
 def resolve_state_path(repo_root: Path) -> Path:

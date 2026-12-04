@@ -22,8 +22,9 @@ jj-stack doctor --fix
 
 `jj-stack doctor` checks your Git remote, GitHub access and push permission, the trunk branch,
 and whether GitHub stacked pull requests are available for your repo. With `--fix`, it also
-configures fetches to skip jj-stack's PR branches and removes leftovers from interrupted commands.
-Follow the guidance for any checks that still fail. It does not change GitHub.
+configures fetches to skip branches with the configured PR branch prefix and removes leftovers
+from interrupted commands. Follow the guidance for any checks that still fail. It does not
+change GitHub.
 
 ## The pull requests in a stack are not numbered in ascending order
 
@@ -45,6 +46,10 @@ Find the PR numbers on GitHub and the matching change IDs with `jj log`. For eac
 ```console
 jj-stack relink <pr> <change-id>
 ```
+
+For a PR created outside jj-stack, [link the exact PR head again](
+guides/continue-a-stack.md#keep-an-open-pr-you-created-outside-jj-stack) with
+`jj-stack relink --adopt <pr> <change-id>` before editing it.
 
 Once you have relinked every PR in the stack, submit from its top change:
 

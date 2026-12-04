@@ -471,10 +471,21 @@ def build_parser() -> ArgumentParser:
         metavar="REVSET",
         help="Local change to link to the pull request",
     )
+    relink_mode = relink_parser.add_mutually_exclusive_group()
     add_help_argument(
-        relink_parser,
+        relink_mode,
+        "--adopt",
+        dest="mode",
+        action="store_const",
+        const="adopt",
+        help="Link an existing PR whose head exactly matches the local change",
+    )
+    add_help_argument(
+        relink_mode,
         "--replace-remote",
-        action="store_true",
+        dest="mode",
+        action="store_const",
+        const="replace-remote",
         help=(
             t"Link even if the PR branch has changed unexpectedly; the next "
             t"{ui.cmd('jj-stack submit')} overwrites it with the local change"

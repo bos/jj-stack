@@ -11,12 +11,36 @@ checkout. It fetches the changes you need, saves their pull request links, and s
 working copy to the selected change.
 
 The PRs and their head branches must belong to the repo selected by your
-[Git remote](../reference/configuration.md#git-remote). Each PR branch must use jj-stack's branch
-naming scheme with the prefix configured in this checkout, normally `jj-stack/`. If the original
-checkout used a custom prefix, set the same
-[`jj-stack.branch_prefix`](../reference/configuration.md#pr-branch-names) here before checking
-out the stack. PRs with head branches in another repository, such as a contributor's fork, are
-not supported.
+[Git remote](../reference/configuration.md#git-remote). To discover PRs without saved links,
+`jj-stack checkout` uses the branch prefix configured in this checkout, normally `jj-stack/`,
+and the short change ID at the end of each branch name. If the original checkout used a custom
+prefix, set [`jj-stack.branch_prefix`](../reference/configuration.md#pr-branch-names) to the
+same value here before checking out the stack. Fork PRs are unsupported.
+
+## Keep an open PR you created outside jj-stack
+
+You can keep the PR number, discussion, and branch when you start using jj-stack. Only link
+a branch you want jj-stack to manage. **Submitting can rewrite the branch, and cleanup can
+delete it.** The branch must be in this repo, must differ from the default branch, and must
+have just one open PR.
+
+Fetch and link the PR head before editing it. This example links PR 42 on the `feature`
+branch at `origin`.
+
+```console
+jj git fetch --remote origin --branch feature
+jj log -r feature@origin
+jj-stack relink --adopt 42 feature@origin
+```
+
+You can also pass the change ID in place of `feature@origin`. The local commit must match the
+PR head exactly. The command saves the link locally and leaves GitHub unchanged. Repeat it in
+each checkout where you want to use the PR.
+
+If `jj` considers the fetched change immutable, run `jj bookmark track feature@origin` before
+editing. Then preview the next submit with `jj-stack submit --dry-run <change-id>`. If the PR
+contains several commits, only the tip is linked. Submitting the stack creates a separate PR
+for each unlinked change below it and updates the existing PR's base.
 
 ## Pick a stack
 

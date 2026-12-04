@@ -13,7 +13,6 @@ from jj_stack.models.tracking import PRIdentity, SubmittedBaseline, TrackedPR, T
 from jj_stack.state.store import TrackingStore
 
 CHANGE_ID = ChangeId("abcdefghijklmno")
-OTHER_CHANGE_ID = "qrstuvwxyzabcde"
 
 
 def _identity(
@@ -26,7 +25,7 @@ def _identity(
     )
 
 
-@pytest.mark.parametrize("version", (6, 7))
+@pytest.mark.parametrize("version", (6, 7, 8))
 def test_store_migrates_released_schemas_in_memory_and_persists_on_mutation(
     tmp_path: Path,
     version: int,
@@ -38,16 +37,15 @@ def test_store_migrates_released_schemas_in_memory_and_persists_on_mutation(
     old_baseline = baseline.model_dump(mode="json")
     if version < 7:
         old_identity.update(repo_owner="octocat", repo_name="example", head_owner="octocat")
-    original = (
-        json.dumps(
-            {
-                "version": version,
-                "pr_identities": {CHANGE_ID: old_identity},
-                "submitted_baselines": {CHANGE_ID: old_baseline},
-            }
-        )
-        + "\n"
+    original_data = (
+        {"prs": {CHANGE_ID: {"pr_identity": old_identity, "submitted_baseline": old_baseline}}}
+        if version == 8
+        else {
+            "pr_identities": {CHANGE_ID: old_identity},
+            "submitted_baselines": {CHANGE_ID: old_baseline},
+        }
     )
+    original = json.dumps({"version": version, **original_data}) + "\n"
     state_path.write_text(original, encoding="utf-8")
     store = TrackingStore(state_path)
 
@@ -64,7 +62,7 @@ def test_store_migrates_released_schemas_in_memory_and_persists_on_mutation(
 
     rendered = json.loads(state_path.read_text(encoding="utf-8"))
     assert rendered == {
-        "version": 8,
+        "version": 9,
         "prs": {
             CHANGE_ID: {
                 "pr_identity": identity.model_dump(mode="json"),
@@ -103,25 +101,13 @@ def test_atomic_relink_failure_preserves_original_pair(
     assert not tuple(tmp_path.glob("state.json.*.tmp"))
 
 
-@pytest.mark.parametrize(
-    "mutate",
-    (
-        lambda state: state["submitted_baselines"].clear(),
-        lambda state: state["pr_identities"].update(
-            {CHANGE_ID: _identity(change_id=OTHER_CHANGE_ID).model_dump(mode="json")}
-        ),
-    ),
-)
-def test_store_rejects_invalid_complete_file(tmp_path: Path, mutate) -> None:
+def test_store_rejects_legacy_tracking_without_a_baseline(tmp_path: Path) -> None:
     state_path = tmp_path / "state.json"
     state = {
         "version": 7,
         "pr_identities": {CHANGE_ID: _identity().model_dump(mode="json")},
-        "submitted_baselines": {
-            CHANGE_ID: SubmittedBaseline(commit_id="abc123").model_dump(mode="json")
-        },
+        "submitted_baselines": {},
     }
-    mutate(state)
     state_path.write_text(json.dumps(state), encoding="utf-8")
 
     with pytest.raises(CliError, match="Invalid jj-stack data") as caught:
@@ -131,12 +117,24 @@ def test_store_rejects_invalid_complete_file(tmp_path: Path, mutate) -> None:
     assert "mv -i" in str(caught.value.hint)
 
 
+def test_store_rejects_mismatched_branch_before_upgrading_legacy_links(tmp_path: Path) -> None:
+    path = tmp_path / "state.json"
+    record = TrackedPR(
+        pr_identity=_identity(change_id="qrstuvwxyzabcde"),
+        submitted_baseline=SubmittedBaseline(commit_id="abc123"),
+    )
+    path.write_text(json.dumps({"version": 8, "prs": {CHANGE_ID: record.model_dump()}}))
+
+    with pytest.raises(CliError, match="does not match change"):
+        TrackingStore(path).load()
+
+
 def test_store_rejects_newer_schema_with_upgrade_guidance(tmp_path: Path) -> None:
     state_path = tmp_path / "state.json"
-    rendered = '{"version": 9}\n'
+    rendered = '{"version": 10}\n'
     state_path.write_text(rendered, encoding="utf-8")
 
-    with pytest.raises(CliError, match="newer than supported version 8") as caught:
+    with pytest.raises(CliError, match="newer than supported version 9") as caught:
         TrackingStore(state_path).load()
 
     assert caught.value.hint is not None

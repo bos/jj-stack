@@ -40,5 +40,5 @@ class TrackingState(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    version: Literal[8] = 8
+    version: Literal[9] = 9
     prs: dict[ChangeId, TrackedPR] = Field(default_factory=dict)

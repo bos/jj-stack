@@ -137,8 +137,7 @@ def observe_pr_bookmarks(
     matching = {
         change_id: item
         for change_id, item in sorted(state.prs.items())
-        if namespace.contains(branch := item.pr_identity.head_ref)
-        and branch not in conflicted
+        if (branch := item.pr_identity.head_ref) not in conflicted
         and targets.get(branch) == {item.submitted_baseline.commit_id}
     }
     claims = Counter(item.pr_identity.head_ref for item in matching.values())

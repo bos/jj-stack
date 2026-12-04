@@ -980,7 +980,8 @@ def test_github_client_paginates_comments_and_skips_unavailable_revisions() -> N
     )
 
 
-def test_github_client_filters_batched_head_lookup_results_to_repo_owner() -> None:
+@pytest.mark.parametrize("truncated", [False, True])
+def test_github_client_filters_batched_head_lookup_results_to_repo_owner(truncated: bool) -> None:
     def _node(number: int, owner: str) -> dict[str, object]:
         return {
             "baseRefName": "main",
@@ -1010,9 +1011,10 @@ def test_github_client_filters_batched_head_lookup_results_to_repo_owner() -> No
             _node(6, "other-fork-user"),
             _node(7, "octo-org"),
         ]
+        page = {"nodes": nodes[:first], "pageInfo": {"hasNextPage": truncated}}
         return httpx2.Response(
             200,
-            json={"data": {"repository": {"head_0": {"nodes": nodes[:first]}}}},
+            json={"data": {"repository": {"head_0": page}}},
             request=request,
         )
 
@@ -1023,7 +1025,11 @@ def test_github_client_filters_batched_head_lookup_results_to_repo_owner() -> No
             )
         return [pr.number for pr in prs["jj-stack/seven"]]
 
-    assert asyncio.run(run_test()) == [7]
+    if truncated:
+        with pytest.raises(GithubClientError, match="incomplete list"):
+            asyncio.run(run_test())
+    else:
+        assert asyncio.run(run_test()) == [7]
 
 
 @pytest.mark.parametrize(

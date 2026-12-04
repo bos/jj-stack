@@ -1,4 +1,4 @@
-"""Check out an existing stack of pull requests submitted with jj-stack.
+"""Check out an existing stack of pull requests.
 
 Use this command to continue work you submitted from another machine or checkout. It fetches any
 missing commits, saves their pull request links, and runs `jj edit` on the selected change. If a
@@ -10,11 +10,11 @@ whole stack. Use `--pick` to choose from local and GitHub stacks in an interacti
 `--revset` to edit the head of a stack this checkout already tracks; it confirms that every
 change has a saved pull request link and does not contact GitHub.
 
-The PRs and their head branches must belong to the repo selected by your Git remote. PR branches
-must use jj-stack's branch naming scheme with this checkout's configured prefix, normally
+The PRs and their head branches must belong to the repo selected by your Git remote. PRs without
+a saved link must use jj-stack's branch naming scheme with this checkout's prefix, normally
 `jj-stack/`. If the original checkout used a custom prefix, set the same `jj-stack.branch_prefix`
-here first. PRs with head branches in another repository, such as a contributor's fork, are
-not supported.
+here first. For an open PR on another branch in the same repo, link its exact head with
+`jj-stack relink --adopt <pr> <change-id>` first. Fork PRs are unsupported.
 
 Checkout does not rebase changes or modify GitHub. To start a new change on top, run `jj new`
 afterward.
@@ -29,7 +29,7 @@ import asyncio
 import shlex
 import sys
 from collections import Counter
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 
 import jj_stack.console as console
@@ -209,11 +209,15 @@ async def _checkout_pr_stack(
         github_client=github_client,
         pr_number=pr_number,
     )
+    saved_heads = _saved_heads(state)
     top_head_sha = require_managed_pr_head(
         pr=top_pr,
         repo=repo,
+        saved_heads=saved_heads,
     )
-    prs = await _load_pr_chain(github_client=github_client, repo=repo, top=top_pr)
+    prs = await _load_pr_chain(
+        github_client=github_client, repo=repo, top=top_pr, saved_heads=saved_heads
+    )
     remote_targets = await github_client.get_branch_targets(
         branches=tuple(pr.head.ref for pr in prs),
     )
@@ -240,14 +244,26 @@ async def _checkout_pr_stack(
     else:
         stack = select_stack_path(jj_client=client, revset=top_head_sha, state=state).stack
 
+    # A PR linked with --adopt may have unlinked ancestors below its own change.
+    # Anchor the chain on its saved bottom link. Only commits above the top are additions.
+    bottom = PRIdentity(pr_number=prs[0].number, head_ref=prs[0].head.ref)
+    start = next(
+        (
+            index
+            for index, change in enumerate(stack.changes)
+            if (saved := state.prs.get(change.change_id)) and saved.pr_identity == bottom
+        ),
+        0,
+    )
+    end = start + len(prs)
+    tracked = stack.changes[start:end]
     adopted_count = _save_checkout_tracking(
         context=context,
         prs=prs,
         remote_targets=remote_targets,
-        stack=stack,
+        changes=tracked,
         state=state,
     )
-    tracked = stack.changes[: len(prs)]
     return CheckoutResult(
         adopted_count=adopted_count,
         fetched_tip_commit=(top_head_sha if fetched else None),
@@ -259,7 +275,7 @@ async def _checkout_pr_stack(
                 remote=remote.name,
                 pr=prs[-1],
                 change=tracked[-1],
-                added=stack.changes[len(prs) :],
+                added=stack.changes[end:],
             ),
         ),
     )
@@ -333,6 +349,7 @@ async def _load_pr_chain(
     github_client: GithubClient,
     repo: GithubRepoAddress,
     top: GithubPR,
+    saved_heads: Mapping[str, int],
 ) -> tuple[GithubPR, ...]:
     """Follow PR base branches from the selected PR to trunk."""
 
@@ -340,7 +357,7 @@ async def _load_pr_chain(
     top_down = [top]
     seen = {top.head.ref}
     base = top.base.ref
-    while namespace.contains(base):
+    while namespace.contains(base) or base in saved_heads:
         if base in seen:
             raise CliError(
                 t"Pull request base branches point at each other in a loop, starting at "
@@ -367,10 +384,15 @@ async def _load_pr_chain(
         require_managed_pr_head(
             pr=parent,
             repo=repo,
+            saved_heads=saved_heads,
         )
         top_down.append(parent)
         base = parent.base.ref
     return tuple(reversed(top_down))
+
+
+def _saved_heads(state: TrackingState) -> dict[str, int]:
+    return {item.pr_identity.head_ref: item.pr_identity.pr_number for item in state.prs.values()}
 
 
 def _save_checkout_tracking(
@@ -378,10 +400,9 @@ def _save_checkout_tracking(
     context: CommandContext,
     prs: tuple[GithubPR, ...],
     remote_targets: dict[str, CommitId],
-    stack: LocalStack,
+    changes: tuple[LocalCommit, ...],
     state: TrackingState,
 ) -> int:
-    changes = stack.changes[: len(prs)]
     if len(changes) < len(prs):
         raise CliError(
             "The selected pull requests do not describe the stack that was just fetched.",
@@ -391,10 +412,15 @@ def _save_checkout_tracking(
         )
     # The stack was discovered from the top PR's head, so any changes above the top PR's own
     # change are additions to its branch. Each lower PR's head must be exactly its change's
-    # commit, and every branch must name the change it is paired with.
+    # commit. Each PR must match a saved link or name the change it is paired with.
     replacements: dict[ChangeId, TrackedPR] = {}
     for pr, change in zip(prs, changes, strict=True):
-        if not pr_branch_matches_change(pr.head.ref, change.change_id):
+        identity = PRIdentity(pr_number=pr.number, head_ref=pr.head.ref)
+        saved = state.prs.get(change.change_id)
+        if not (
+            (saved is not None and saved.pr_identity == identity)
+            or pr_branch_matches_change(pr.head.ref, change.change_id)
+        ):
             raise CliError(
                 t"PR branch {ui.bookmark(pr.head.ref)} does not match change "
                 t"{ui.change_id(change.change_id)}."
@@ -414,10 +440,7 @@ def _save_checkout_tracking(
                 hint="Retry in a moment; GitHub may still be catching up with a recent push.",
             )
         replacements[change.change_id] = TrackedPR(
-            pr_identity=PRIdentity(
-                pr_number=pr.number,
-                head_ref=pr.head.ref,
-            ),
+            pr_identity=identity,
             submitted_baseline=SubmittedBaseline(commit_id=pr.head.sha),
         )
     require_unique_pr_claims(
@@ -523,6 +546,7 @@ def _picker_choices(
         tracked.pr_identity.pr_number: (change_id, tracked.pr_identity)
         for change_id, tracked in state.prs.items()
     }
+    saved_heads = _saved_heads(state)
     choices: list[CheckoutPickerChoice] = []
     listed_pr_numbers: set[int] = set()
     for stack in sorted(github_stacks, key=lambda candidate: candidate.number):
@@ -535,7 +559,10 @@ def _picker_choices(
             pr_label = format_pr_label(missing, repo=repo)
             raise CliError(t"GitHub stack #{stack.number} refers to missing {pr_label}.")
         resolved = tuple(pr for number in numbers if (pr := prs.get(number)) is not None)
-        if any(managed_pr_head_problem(member, repo) is not None for member in resolved):
+        if any(
+            managed_pr_head_problem(member, repo, saved_heads=saved_heads) is not None
+            for member in resolved
+        ):
             continue
         bottom = resolved[0]
         top = next(member for member in reversed(resolved) if member.number in active_numbers)
