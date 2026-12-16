@@ -11,9 +11,9 @@ without building from source. Prints the directory containing the installed
 `jj` binary on stdout.
 
 Examples:
-  tools/install-jj-release.sh v0.47.1
-  PATH="$(tools/install-jj-release.sh v0.47.1):$PATH" ./check.py
-  tools/install-jj-release.sh 0.47.1 .tmp/jj/v0.47.1
+  tools/install-jj-release.sh v0.48.0
+  PATH="$(tools/install-jj-release.sh v0.48.0):$PATH" ./check.py
+  tools/install-jj-release.sh 0.48.0 .tmp/jj/v0.48.0
 EOF
 }
 
@@ -79,6 +79,24 @@ expected_sha256() {
       ;;
     v0.47.1/x86_64-unknown-linux-musl)
       printf '%s\n' "d4b657f622ee50929c8916466dfa3d6a6c17a0a32b50e7b2c793707ec9ebcad7"
+      ;;
+    v0.48.0/aarch64-apple-darwin)
+      printf '%s\n' "b07c08bb399066b4997322f368a2b55c0cac904e20027a2cd8ba0dbbcca65ede"
+      ;;
+    v0.48.0/aarch64-pc-windows-msvc)
+      printf '%s\n' "acfdedc29abb097c974c23e4cc964bf8d9a0467afdc2ffbe1bed88038c6a9bc4"
+      ;;
+    v0.48.0/x86_64-apple-darwin)
+      printf '%s\n' "1e7073ad1a591eec68cbdbe00706fcb2f1078505c5f687af3cb3b66e8a8d32f7"
+      ;;
+    v0.48.0/x86_64-pc-windows-msvc)
+      printf '%s\n' "aa752a2ec0f9c71495b7f8a2aaf26c0f5569597a2dcd42b9172089e2da4ca6c5"
+      ;;
+    v0.48.0/aarch64-unknown-linux-musl)
+      printf '%s\n' "70e76772b37f5ef6bab8f896958b9bff9c9ace880b7219f7ca22a31887603dd9"
+      ;;
+    v0.48.0/x86_64-unknown-linux-musl)
+      printf '%s\n' "8b9f6a597d9c06a6e12cc4462438ce0b19c8bf493344423f8d66a099601ffd2e"
       ;;
     *)
       echo "unsupported jj version for checksum verification: $1" >&2
