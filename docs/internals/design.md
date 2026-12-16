@@ -614,7 +614,9 @@ alone do not turn a no-op submit into a metadata update. Labels are also additiv
 are never removed.
 
 Default PR bodies derived from change descriptions unfold Markdown soft line breaks into spaces.
-Markdown block boundaries, code, tables, and explicit hard line breaks remain unchanged.
+Markdown block boundaries, code, tables, and explicit hard line breaks remain unchanged. A final
+paragraph of Git trailers retains its line breaks, including indented continuation lines. For
+the refresh check, an exact match with those trailers unfolded also counts as generated text.
 
 ### Unstack and cleanup
 

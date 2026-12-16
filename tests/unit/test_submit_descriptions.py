@@ -130,6 +130,29 @@ def test_refresh_check_compares_the_body_submit_wrote_not_the_raw_description() 
     )
 
 
+def test_refresh_repairs_joined_trailers_only_for_an_exact_generated_body() -> None:
+    trailers = "Issue: ABC-123\nSigned-off-by: Jane Doe <jane@example.com>"
+    joined = trailers.replace("\n", " ")
+    title = "Fix a thing"
+    generated = GeneratedDescription(title=title, body=trailers)
+    original, edited = ChangeId("ch1"), ChangeId("ch2")
+
+    preserved = preserve_external_pr_text(
+        descriptions={original: generated, edited: generated},
+        prs={
+            original: _live_pr(body=joined, title=title),
+            edited: _live_pr(body=f"Details\n\n{joined}", title=title),
+        },
+        submitted_descriptions={
+            key: frozenset((f"{title}\n\n{trailers}",)) for key in (original, edited)
+        },
+        template="",
+    )
+
+    assert preserved[original] == generated
+    assert preserved[edited].body == f"Details\n\n{joined}"
+
+
 def test_a_submitted_commit_the_repo_never_held_is_not_an_edit_on_github() -> None:
     """`relink --replace-remote` can save a remote commit that never reaches local history.
 

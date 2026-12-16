@@ -34,7 +34,12 @@ repository, following GitHub's default community health file rules. An empty loc
 overrides this fallback. jj-stack does not choose among named templates.
 
 When the body comes from the change description, jj-stack removes line wrapping inside Markdown
-paragraphs while preserving lists, quotes, tables, code blocks, and explicit line breaks.
+paragraphs while preserving lists, quotes, tables, code blocks, and explicit line breaks. It
+also preserves line breaks in a final block of Git trailers, such as `Signed-off-by` and
+`Co-authored-by`. Separate the trailers from the preceding text with a blank line.
+
+If an earlier version joined the trailers on one line, the next `jj-stack submit` restores
+the line breaks when the PR title and body still match the generated text.
 
 ## Supply Markdown
 

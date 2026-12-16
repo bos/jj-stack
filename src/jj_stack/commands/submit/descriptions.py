@@ -21,7 +21,7 @@ from jj_stack.jj.client import JjClient, JjCommandError
 from jj_stack.models.github import DEFAULT_PR_TEMPLATE_PATHS, GithubPR
 from jj_stack.models.stack import LocalCommit, description_subject
 
-from .default_pr_text import default_pr_body
+from .default_pr_text import default_pr_bodies, default_pr_body
 from .models import GeneratedDescription
 
 _DESCRIBE_WITH_STACK_INPUT_ENV = "JJ_STACK_INPUT_FILE"
@@ -123,7 +123,7 @@ def preserve_external_pr_text(
         live_body = pr.body or ""
         preserve_existing = recorded is not None and not any(
             pr.title == description_subject(text)
-            and live_body == default_pr_body(text, template=template)
+            and live_body in default_pr_bodies(text, template=template)
             for text in recorded
         )
         preserved[change_id] = replace(
