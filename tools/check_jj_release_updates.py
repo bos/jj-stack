@@ -63,10 +63,12 @@ def github_request(
         return json.load(response)
 
 
-def latest_jj_release() -> tuple[str, str]:
+def latest_jj_release(token: str | None) -> tuple[str, str]:
+    # Anonymous requests share the runner IP's small rate limit, so authenticate when possible.
     release = github_request(
         "GET",
         "https://api.github.com/repos/jj-vcs/jj/releases/latest",
+        token=token,
     )
     return release["tag_name"], release["html_url"]
 
@@ -153,7 +155,8 @@ def sync_issue_state(
 def main() -> int:
     args = parse_args()
     tested_versions = read_tested_versions()
-    latest_version, latest_url = latest_jj_release()
+    token = os.environ.get("GITHUB_TOKEN")
+    latest_version, latest_url = latest_jj_release(token)
     tested_display = ", ".join(tested_versions)
     if latest_version in tested_versions:
         print(
@@ -166,7 +169,6 @@ def main() -> int:
     if not args.write_issues:
         return 0 if latest_version in tested_versions else 1
 
-    token = os.environ.get("GITHUB_TOKEN")
     repo = os.environ.get("REPOSITORY")
     if not token or not repo:
         raise SystemExit("--write-issues requires GITHUB_TOKEN and REPOSITORY in the environment")
