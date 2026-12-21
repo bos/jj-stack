@@ -765,6 +765,19 @@ class StackMachine(RuleBasedStateMachine):
         run_command(["jj", "rebase", "-s", self.ids[path[0]], "-d", "main"], self.repo)
         self.dirty.update(path)
         self.observe_conflicts()
+        self.drop_landed(path)
+
+    def drop_landed(self, path: tuple[str, ...]) -> None:
+        # Once a path sits on trunk, a file change that trunk already has (say, a squashed change
+        # whose old PR merged) no longer appears in the commit's diff.
+        versions = dict(self.trunk)
+        for label in path:
+            if label in self.conflicts:
+                return
+            for name, text in list(self.contents[label].items()):
+                if versions.get(name) == blob(text):
+                    del self.contents[label][name]
+                versions[name] = blob(text)
 
     def join_paths(self, source: int, target: int) -> None:
         lower, upper = self.paths[target], self.paths[source]
@@ -1114,6 +1127,7 @@ class StackMachine(RuleBasedStateMachine):
         path = self.paths[index]
         merged = self.merged(path)
         self.conflicts.update(conflicts)
+        self.drop_landed(path[len(merged) :])
         if not conflicts & self.submitted.keys():
             self.accept_merge(index, len(merged), refs)
             return
