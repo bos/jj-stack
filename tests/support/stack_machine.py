@@ -361,18 +361,17 @@ class StackMachine(RuleBasedStateMachine):
             ]
         candidates: list[tuple[int, int]] = []
         for i, path in enumerate(self.paths):
-            numbers = {self.pr(label).number for label in self.published(path)}
+            published = self.published(path)
             if (
                 self.merged(path)
                 or self.queued(path)
                 or set(path) & (self.foreign | self.rebased)
                 or self.github_stack_stops(path)
-                # Merge needs a GitHub stack for a local stack with more than one PR.
+                # With multiple PRs, the bottom PR must start the GitHub stack. An ordinary
+                # PR below a stack can merge through GitHub's UI, but not through jj-stack.
                 or (
-                    len(numbers) > 1
-                    and not any(
-                        numbers & set(group) for group in self.fake.github_stacks.values()
-                    )
+                    len(published) > 1
+                    and self.fake.stack_number_for_pr(self.pr(published[0]).number) is None
                 )
             ):
                 continue
@@ -1120,16 +1119,18 @@ class StackMachine(RuleBasedStateMachine):
             self.accept_submit(path)
             self.rebased.remove(path[0])
         else:
-            self.accept_sync(index, conflicts, refs)
+            self.accept_sync(index, scope, conflicts, refs)
         assert self.outside(scope) == outside
 
-    def accept_sync(self, index: int, conflicts: set[str], refs: dict[str, str]) -> None:
+    def accept_sync(
+        self, index: int, scope: tuple[str, ...], conflicts: set[str], refs: dict[str, str]
+    ) -> None:
         path = self.paths[index]
         merged = self.merged(path)
         self.conflicts.update(conflicts)
         self.drop_landed(path[len(merged) :])
         if not conflicts & self.submitted.keys():
-            self.accept_merge(index, len(merged), refs)
+            self.accept_merge(index, scope, refs)
             return
         # A conflict stops sync before it publishes, so no PR branch or baseline moves.
         for label in self.published(path):
@@ -1145,13 +1146,14 @@ class StackMachine(RuleBasedStateMachine):
     def sync_all_paths(self) -> None:
         live = {label for path in self.paths for label in path}
         orphans = self.merged(tuple(set(self.submitted) - live))
+        scopes = [self.recovery_scope(path) for path in self.paths]
         # A merged PR with no local copy is cleaned up by syncing the live path whose unmerged
         # PRs share its GitHub stack; the rest are finished directly unless another PR depends
         # on them.
         via_path = {
             label: i
             for i, path in enumerate(self.paths)
-            for label in self.recovery_scope(path)[len(path) :]
+            for label in scopes[i][len(path) :]
             if any(
                 not self.pr(item).merged_at
                 and self.fake.stack_number_for_pr(self.pr(item).number)
@@ -1168,10 +1170,7 @@ class StackMachine(RuleBasedStateMachine):
         ]
         ready = [i for i in affected if not self.sync_blocked(self.paths[i])]
         conflicts = {i: self.sync_conflicts(self.paths[i]) for i in ready}
-        selected = (
-            *finishes,
-            *(label for i in ready for label in self.recovery_scope(self.paths[i])),
-        )
+        selected = (*finishes, *(label for i in ready for label in scopes[i]))
         untouched = tuple(self.ids[label] for label in live if label not in selected)
         blocked = (
             len(ready) != len(affected)
@@ -1179,7 +1178,7 @@ class StackMachine(RuleBasedStateMachine):
             or any(
                 self.dependents(label, excluding=self.paths[i])
                 for i in ready
-                for label in self.merged(self.recovery_scope(self.paths[i]))
+                for label in self.merged(scopes[i])
             )
             or any(
                 self.pr(label).state == "closed" and self.pr(label).merged_at is None
@@ -1199,7 +1198,7 @@ class StackMachine(RuleBasedStateMachine):
             assert self.fake.ref_target(self.pr(label).head_ref) is None
             del self.submitted[label]
         for i in reversed(ready):
-            self.accept_sync(i, conflicts[i], refs)
+            self.accept_sync(i, scopes[i], conflicts[i], refs)
         assert self.outside(selected) == outside
         assert self.jj.query_commits_by_change_ids(untouched) == copies
 
@@ -1234,17 +1233,20 @@ class StackMachine(RuleBasedStateMachine):
             # GitHub's merge stands; the local stack waits for a later sync.
             assert self.stack_commits(path) == local
             return
-        self.accept_sync(index, conflicts, refs)
+        self.accept_sync(index, scope, conflicts, refs)
         assert self.outside(scope, advancing=advancing) == outside
 
     def accept_merge(
-        self, index: int, count: int, before: dict[str, str], *, cleaned: bool = True
+        self, index: int, scope: tuple[str, ...], before: dict[str, str], *, cleaned: bool = True
     ) -> None:
         """Check a completed sync; `before` holds the remote refs from before the command."""
 
         path = self.paths[index]
         refs = remote_refs(self.fake.git_dir)
-        for label in (*path[:count], *self.recovery_scope(path)[len(path) :]):
+        # Sync can dissolve the GitHub stack connecting a survivor to merged PRs whose local
+        # changes are gone. Check cleanup against the membership from before the command.
+        merged = self.merged(scope)
+        for label in merged:
             pr = self.pr(label)
             assert pr.merged_at is not None
             retained = self.dependents(label) or not cleaned
@@ -1255,7 +1257,7 @@ class StackMachine(RuleBasedStateMachine):
             if not retained:
                 del self.submitted[label]
             self.dirty.discard(label)
-        remaining = path[count:]
+        remaining = tuple(label for label in path if label not in merged)
         if remaining:
             self.paths[index] = remaining
             self.accept_submit(remaining)
@@ -1312,7 +1314,7 @@ class StackMachine(RuleBasedStateMachine):
             assert code != 0, output
         # The local stack and the surviving PRs are updated; the merged PRs keep their saved
         # links and branches until a later sync or cleanup removes them.
-        self.accept_merge(index, len(self.merged(path)), refs, cleaned=False)
+        self.accept_merge(index, scope, refs, cleaned=False)
         assert self.outside(scope) == outside
 
     def interrupted_submit(self, index: int, point: str, position: int) -> None:

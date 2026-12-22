@@ -131,6 +131,9 @@ def test_sync_all_does_not_report_the_pr_of_a_stack_it_syncs(machine: StackMachi
     machine.shared_edit(0, server=True)
     machine.sync_all_paths()
     machine.sync_all_paths()
+    # Publishing the resolution dissolves the stack. The merged PR still needs cleanup.
+    machine.resolve_label("c2")
+    machine.sync_all_paths()
 
 
 def test_waiting_for_another_stack_completes_queued_prs(machine: StackMachine) -> None:
