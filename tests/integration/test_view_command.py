@@ -715,7 +715,8 @@ def test_reads_that_ignore_the_working_copy_leave_jj_state_untouched(
     assert sorted(path.name for path in other.iterdir()) == files_before
 
     capsys.readouterr()
-    assert run_main(other, config_path, "view") == EXIT_FAILURE
+    (change_id,) = TrackingStore.for_repo(repo).load().prs
+    assert run_main(other, config_path, "view", change_id) == EXIT_FAILURE
     assert "jj workspace update-stale" in capsys.readouterr().err
 
 

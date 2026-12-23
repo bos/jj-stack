@@ -92,6 +92,13 @@ _WORKSPACE_TEMPLATE = dedent(
 ).strip()
 
 
+class NoVisibleCommitError(CliError):
+    """The revset named a missing revision or evaluated to an empty set."""
+
+    def __init__(self, revset: str) -> None:
+        super().__init__(t"Revset {ui.revset(revset)} did not resolve to a visible commit.")
+
+
 class JjCommandError(CliError):
     """Raised when a `jj` invocation fails; `stderr` holds jj's own diagnostics."""
 
@@ -243,7 +250,7 @@ class JjClient:
                 raise friendly_error from error
             raise
         if not commits:
-            raise CliError(t"Revset {ui.revset(revset)} did not resolve to a visible commit.")
+            raise NoVisibleCommitError(revset)
         if len(commits) > 1:
             raise AmbiguousSelectionError(
                 t"Revset {ui.revset(revset)} resolved to more than one commit."
@@ -1250,7 +1257,7 @@ def _redact_http_url_userinfo(text: str) -> str:
 
 def _revset_resolution_error(revset: str, error: JjCommandError) -> CliError | None:
     if _is_missing_commit_error(error.stderr):
-        return CliError(t"Revset {ui.revset(revset)} did not resolve to a visible commit.")
+        return NoVisibleCommitError(revset)
 
     first_line = error.stderr.partition("\n")[0].strip()
     if first_line.startswith("Error: Failed to parse revset:"):
