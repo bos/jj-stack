@@ -45,8 +45,6 @@ async def observe_prs(
 ) -> RepoFacts:
     """Read PR state plus the head-branch reads that `branch_reads` names."""
 
-    read_targets = branch_reads != "none"
-    read_branch_prs = branch_reads == "targets_and_prs"
     tracked_prs = {
         change_id: tracked
         for change_id in dict.fromkeys(change_ids)
@@ -56,76 +54,64 @@ async def observe_prs(
     known_identities = tuple(tracked.pr_identity for tracked in tracked_prs.values())
     head_refs = tuple(dict.fromkeys(identity.head_ref for identity in known_identities))
     pr_numbers = tuple(dict.fromkeys(identity.pr_number for identity in known_identities))
-    if local_commits is None:
-
-        def observe_local_commits() -> StackObservation:
-            return observe_change_copies(
-                jj_client=context.jj_client, state=state, change_ids=tuple(tracked_prs)
-            )
-
-        local_task = asyncio.create_task(asyncio.to_thread(observe_local_commits))
-    else:
-        local_task = asyncio.create_task(asyncio.sleep(0, result=local_commits))
-    if read_branch_prs:
-        open_heads_request = github_client.get_open_prs_by_head_refs(head_refs=head_refs)
-    else:
-        open_heads_request = asyncio.sleep(0, result={})
-    if read_targets and head_refs:
-        remote_targets_request = github_client.get_branch_targets(branches=head_refs)
-    else:
-        remote_targets_request = asyncio.sleep(0, result={})
-    numbered_task = asyncio.create_task(github_client.get_prs_by_numbers(pr_numbers=pr_numbers))
-    open_heads_task = asyncio.create_task(open_heads_request)
-    by_base_task: asyncio.Task[dict[str, tuple[GithubPR, ...]]]
-    if read_branch_prs:
-        by_base_task = asyncio.create_task(
-            github_client.get_prs_by_base_refs(base_refs=head_refs)
+    local = local_commits or asyncio.create_task(
+        asyncio.to_thread(
+            observe_change_copies,
+            jj_client=context.jj_client,
+            state=state,
+            change_ids=tuple(tracked_prs),
         )
-    else:
-        by_base_task = asyncio.create_task(asyncio.sleep(0, result={}))
-    repo_task = asyncio.create_task(
-        github_client.get_repo()
-        if github_repo_snapshot is None
-        else asyncio.sleep(0, result=github_repo_snapshot)
     )
-    remote_targets_task = asyncio.create_task(remote_targets_request)
-    try:
-        await wait_for_read_tasks(
-            numbered_task, open_heads_task, by_base_task, repo_task, remote_targets_task
+
+    numbered = asyncio.create_task(github_client.get_prs_by_numbers(pr_numbers=pr_numbers))
+    by_head = by_base = targets = None
+    if branch_reads == "targets_and_prs" and head_refs:
+        by_head = asyncio.create_task(
+            github_client.get_open_prs_by_head_refs(head_refs=head_refs)
         )
-        observed_locally = await asyncio.shield(local_task)
+        by_base = asyncio.create_task(github_client.get_prs_by_base_refs(base_refs=head_refs))
+    if branch_reads != "none" and head_refs:
+        targets = asyncio.create_task(github_client.get_branch_targets(branches=head_refs))
+    github_repo = github_repo_snapshot or asyncio.create_task(github_client.get_repo())
+
+    reads = (numbered, by_head, by_base, targets, github_repo)
+    try:
+        await wait_for_read_tasks(*(read for read in reads if isinstance(read, asyncio.Task)))
+        if isinstance(local, asyncio.Task):
+            local = await asyncio.shield(local)
     except BaseException:
         # Cancelling to_thread cannot stop the worker or its jj subprocess. Join it before
         # the caller closes its resources and releases the repo operation lock.
-        await asyncio.gather(asyncio.shield(local_task), return_exceptions=True)
+        if isinstance(local, asyncio.Task):
+            await asyncio.gather(asyncio.shield(local), return_exceptions=True)
         raise
-    numbered = numbered_task.result()
-    by_head = open_heads_task.result()
-    by_base = by_base_task.result()
-    github_repo = repo_task.result()
-    remote_targets = remote_targets_task.result()
-    local_copies = observed_locally.copies(tuple(tracked_prs))
-    prs = {
-        change_id: TrackedPRObservation(
+
+    local_copies = local.copies(tuple(tracked_prs))
+    by_number = numbered.result()
+    open_prs = by_head.result() if by_head is not None else None
+    remote_targets = targets.result() if targets is not None else None
+    prs = {}
+    for change_id, tracked in tracked_prs.items():
+        identity = tracked.pr_identity
+        branch = identity.head_ref
+        prs[change_id] = TrackedPRObservation(
             change_id=change_id,
-            branch=identity.head_ref,
+            branch=branch,
             remote_name=remote_name,
             tracked=tracked,
-            open_prs_on_branch=(
-                by_head.get(identity.head_ref, ()) if read_branch_prs else UNOBSERVED
+            open_prs_on_branch=(open_prs.get(branch, ()) if open_prs is not None else UNOBSERVED),
+            local=local_copies.get(change_id, ()),
+            pr=by_number.get(identity.pr_number),
+            remote_target=(
+                remote_targets.get(branch) if remote_targets is not None else UNOBSERVED
             ),
-            local=matches,
-            pr=numbered.get(identity.pr_number),
-            remote_target=(remote_targets.get(identity.head_ref) if read_targets else UNOBSERVED),
         )
-        for change_id, tracked in tracked_prs.items()
-        for identity in (tracked.pr_identity,)
-        for matches in (local_copies.get(change_id, ()),)
-    }
 
     return RepoFacts(
-        github_repo=github_repo,
-        prs_by_base=by_base,
+        github_repo=github_repo.result()
+        if isinstance(github_repo, asyncio.Task)
+        else github_repo,
+        prs_by_base=by_base.result() if by_base is not None else {},
         repo=repo,
         prs=prs,
     )
