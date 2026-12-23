@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from functools import cached_property
+
 import jj_stack.ui as ui
 from jj_stack.bootstrap import CommandContext
 from jj_stack.errors import AmbiguousSelectionError, CliError, UsageError
@@ -14,11 +16,25 @@ from jj_stack.github.pr_refs import (
 from jj_stack.github.resolution import GithubRepoAddress, select_submit_remote
 from jj_stack.identifiers import ChangeId
 from jj_stack.jj.client import JjClient
+from jj_stack.models.tracking import TrackingState
+
+
+class SelectionInputs:
+    """Share one tracking snapshot across selectors within a single read or lock scope."""
+
+    def __init__(self, context: CommandContext) -> None:
+        self.jj_client = context.jj_client
+        self._store = context.state_store
+
+    @cached_property
+    def state(self) -> TrackingState:
+        # Let invalid selectors keep their own diagnostics before we need tracking.
+        return self._store.load()
 
 
 def resolve_linked_change_for_pr(
     *,
-    context: CommandContext,
+    inputs: SelectionInputs,
     pr_reference: str,
     revset: str | None,
 ) -> tuple[ChangeId, ui.Message]:
@@ -30,14 +46,13 @@ def resolve_linked_change_for_pr(
         )
 
     pr_number, repo = resolve_pr_reference(
-        jj_client=context.jj_client,
+        jj_client=inputs.jj_client,
         pr_reference=pr_reference,
     )
     pr_label = format_pr_label(pr_number, repo=repo)
-    state = context.state_store.load()
     matching_change_ids = [
         change_id
-        for change_id, tracked in state.prs.items()
+        for change_id, tracked in inputs.state.prs.items()
         if tracked.pr_identity.pr_number == pr_number
     ]
     if not matching_change_ids:

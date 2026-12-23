@@ -33,9 +33,7 @@ from jj_stack.stack.github_stack_safety import (
 )
 from jj_stack.stack.pr_facts import observe_github_stacks, observe_prs
 from jj_stack.stack.preparation import PreparedLocalStack, prepare_local_stack
-from jj_stack.stack.selection import (
-    resolve_linked_change_for_pr,
-)
+from jj_stack.stack.selection import SelectionInputs, resolve_linked_change_for_pr
 from jj_stack.state.operation_lock import operation_lock
 
 HELP = "Remove a GitHub stack without closing its pull requests"
@@ -223,16 +221,17 @@ def _resolve_local_stack(
     pr: str | None,
     revset: str | None,
 ) -> PreparedLocalStack:
+    inputs = SelectionInputs(context)
     if pr is not None:
         revset, note = resolve_linked_change_for_pr(
-            context=context,
+            inputs=inputs,
             pr_reference=pr,
             revset=revset,
         )
         console.note(note)
     with console.spinner(description="Inspecting jj stack"):
         return prepare_local_stack(
-            context=context, fetch_remote_state=False, revset=revset, containing_change_id=None
+            inputs=inputs, fetch_remote_state=False, revset=revset, containing_change_id=None
         )
 
 

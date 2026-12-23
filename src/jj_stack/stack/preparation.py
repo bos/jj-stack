@@ -6,13 +6,13 @@ import logging
 from dataclasses import dataclass
 
 import jj_stack.ui as ui
-from jj_stack.bootstrap import CommandContext
 from jj_stack.errors import UnsupportedStackError
 from jj_stack.github.resolution import GithubTarget, UnresolvedGithubTarget, resolve_github_target
 from jj_stack.jj.client import JjClient
 from jj_stack.models.stack import LocalStack
 from jj_stack.models.tracking import TrackingState
 from jj_stack.stack.selected import select_stack_path, select_stack_path_containing_change
+from jj_stack.stack.selection import SelectionInputs
 
 logger = logging.getLogger(__name__)
 
@@ -29,7 +29,7 @@ class PreparedLocalStack:
 
 def prepare_local_stack(
     *,
-    context: CommandContext,
+    inputs: SelectionInputs,
     fetch_remote_state: bool,
     revset: str | None,
     containing_change_id: str | None,
@@ -37,9 +37,8 @@ def prepare_local_stack(
 ) -> PreparedLocalStack:
     """Resolve a local stack, tracking, and target before GitHub inspection."""
 
-    jj_client = context.jj_client
-    state_store = context.state_store
-    state = state_store.load()
+    jj_client = inputs.jj_client
+    state = inputs.state
     github_target = resolve_github_target(jj_client.list_git_remotes())
     if fetch_remote_state and github_target.remote is not None:
         jj_client.fetch_remote(remote=github_target.remote.name)

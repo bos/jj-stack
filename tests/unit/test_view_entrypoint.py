@@ -2,7 +2,6 @@ import json
 from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
-from typing import cast
 from unittest.mock import MagicMock, Mock
 
 import pytest
@@ -29,20 +28,17 @@ def test_change_id_selector_distinguishes_change_ids_from_revsets_and_bookmarks(
     bare_change_id = "klmnopqrstuv"
     bookmark = "zzzzzzzzzzzzzzzz"
 
-    class JjClientStub:
-        def resolve_commit(self, value: str) -> SimpleNamespace:
-            change_id = "klmnopqrstuvwxyz" if value == bare_change_id else "otherchangeid"
-            return SimpleNamespace(change_id=change_id)
-
-    context = fake_command_context(jj_client=cast(JjClient, JjClientStub()))
+    jj_client = Mock(spec=JjClient)
+    jj_client.resolve_commit.return_value = SimpleNamespace(change_id="klmnopqrstuvwxyz")
 
     assert (
-        view_module._change_id_selector(context=context, value=bare_change_id) == bare_change_id
+        view_module._change_id_selector(jj_client=jj_client, value=bare_change_id)
+        == bare_change_id
     )
-    assert view_module._change_id_selector(context=context, value=bookmark) is None
+    assert view_module._change_id_selector(jj_client=jj_client, value=bookmark) is None
     assert (
         view_module._change_id_selector(
-            context=context,
+            jj_client=jj_client,
             value=f'change_id("{bare_change_id}")',
         )
         is None

@@ -78,7 +78,7 @@ from jj_stack.stack.preparation import (
     PreparedLocalStack,
     prepare_local_stack,
 )
-from jj_stack.stack.selection import resolve_linked_change_for_pr
+from jj_stack.stack.selection import SelectionInputs, resolve_linked_change_for_pr
 from jj_stack.stack.trunk import observe_trunk_branch
 from jj_stack.state.operation_lock import operation_lock
 from jj_stack.ui import Message
@@ -122,21 +122,22 @@ async def _sync_async(
         run = GithubRun(context=context, dry_run=dry_run, github=github, target=target)
         if all_:
             return await _run_all_convergence(run)
+        inputs = SelectionInputs(context)
         containing_change_id = None
         if pr is not None:
             containing_change_id, note = resolve_linked_change_for_pr(
-                context=context, pr_reference=pr, revset=None
+                inputs=inputs, pr_reference=pr, revset=None
             )
             console.note(note)
         try:
             prepared = _prepare_selected_stack(
-                context=context,
+                inputs=inputs,
                 containing_change_id=containing_change_id,
                 fetch_remote_state=True,
                 revset=revset,
             )
         except CliError:
-            gone = _tracked_change_without_local_copy(context, containing_change_id or revset)
+            gone = _tracked_change_without_local_copy(inputs, containing_change_id or revset)
             if gone is None:
                 raise
         else:
@@ -147,20 +148,16 @@ async def _sync_async(
 
 
 def _tracked_change_without_local_copy(
-    context: CommandContext, selector: str | None
+    inputs: SelectionInputs, selector: str | None
 ) -> ChangeId | None:
     """The one tracked change a change-ID selector names, when jj shows no commit for it."""
 
     if selector is None or not is_change_id_prefix(selector):
         return None
-    matches = [
-        change_id
-        for change_id in context.state_store.load().prs
-        if change_id.startswith(selector)
-    ]
+    matches = [change_id for change_id in inputs.state.prs if change_id.startswith(selector)]
     if len(matches) != 1:
         return None
-    copies = context.jj_client.query_commits_by_change_ids(matches)[matches[0]]
+    copies = inputs.jj_client.query_commits_by_change_ids(matches)[matches[0]]
     return None if copies else matches[0]
 
 
@@ -241,7 +238,7 @@ async def _run_global_plan(
 
 async def converge_selected_stack(run: GithubRun, *, revset: str) -> int:
     prepared = _prepare_selected_stack(
-        context=run.context,
+        inputs=SelectionInputs(run.context),
         containing_change_id=None,
         fetch_remote_state=False,
         revset=revset,
@@ -251,7 +248,7 @@ async def converge_selected_stack(run: GithubRun, *, revset: str) -> int:
 
 def _prepare_selected_stack(
     *,
-    context: CommandContext,
+    inputs: SelectionInputs,
     containing_change_id: str | None,
     fetch_remote_state: bool,
     revset: str | None,
@@ -259,7 +256,7 @@ def _prepare_selected_stack(
     with console.spinner(description="Inspecting local stack"):
         return prepare_local_stack(
             containing_change_id=containing_change_id,
-            context=context,
+            inputs=inputs,
             fetch_remote_state=fetch_remote_state,
             revset=revset,
         )

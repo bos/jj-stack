@@ -57,9 +57,7 @@ from jj_stack.models.stack import LocalCommit, LocalStack
 from jj_stack.models.tracking import TrackingState
 from jj_stack.stack.pr_facts import observe_github_stacks, observe_prs
 from jj_stack.stack.preparation import prepare_local_stack
-from jj_stack.stack.selection import (
-    resolve_linked_change_for_pr,
-)
+from jj_stack.stack.selection import SelectionInputs, resolve_linked_change_for_pr
 from jj_stack.stack.trunk import observe_trunk_branch
 from jj_stack.state.operation_lock import OperationLockBusyError, operation_lock
 
@@ -203,14 +201,15 @@ async def _request_when_checks_pass(
     target_change_id: ChangeId | None = None
     while True:
         with operation_lock(context.state_store, command="merge", mutating=not options.dry_run):
+            inputs = SelectionInputs(context)
             if expected_changes is None:
                 selected_revset, target_change_id = _resolve_merge_target(
-                    context=context, pr=options.pr, revset=options.revset
+                    inputs=inputs, pr=options.pr, revset=options.revset
                 )
             with console.spinner(description="Inspecting jj stack"):
                 prepared = prepare_local_stack(
                     containing_change_id=target_change_id if expected_changes is None else None,
-                    context=context,
+                    inputs=inputs,
                     fetch_remote_state=expected_changes is None,
                     revset=selected_revset,
                 )
@@ -291,13 +290,13 @@ def _warn_incomplete_post_merge_sync(sync_head: str, *, has_recovery_hint: bool)
 
 def _resolve_merge_target(
     *,
-    context: CommandContext,
+    inputs: SelectionInputs,
     pr: str | None,
     revset: str | None,
 ) -> tuple[str | None, ChangeId | None]:
     if pr is not None:
         resolved_revset, note = resolve_linked_change_for_pr(
-            context=context,
+            inputs=inputs,
             pr_reference=pr,
             revset=revset,
         )

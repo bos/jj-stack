@@ -47,6 +47,7 @@ from jj_stack.github.error_messages import remote_and_github_unavailable_message
 from jj_stack.github.resolution import GithubRepoAddress
 from jj_stack.identifiers import is_change_id_prefix, short_change_id
 from jj_stack.jj.client import (
+    JjClient,
     JjCommandError,
     NoVisibleCommitError,
     divergent_change_id_from_error,
@@ -65,7 +66,7 @@ from jj_stack.stack.reporting import (
     status_label,
     submittable_edits,
 )
-from jj_stack.stack.selection import resolve_linked_change_for_pr
+from jj_stack.stack.selection import SelectionInputs, resolve_linked_change_for_pr
 from jj_stack.stack.status import (
     StackStatusChange,
     StatusResult,
@@ -117,10 +118,11 @@ def _run_status(
     selections: Sequence[
         tuple[ViewSelector | None, PreparedLocalStack | CliError, tuple[ui.Message, ...]]
     ]
+    inputs = SelectionInputs(context)
     if selectors:
-        selections = _prepare_status_selections(context=context, selectors=selectors)
+        selections = _prepare_status_selections(inputs=inputs, selectors=selectors)
     else:
-        selections = ((None, _prepare_status_with_spinner(context=context, revset=None), ()),)
+        selections = ((None, _prepare_status_with_spinner(inputs=inputs, revset=None), ()),)
     with console.spinner(description="Inspecting GitHub"):
         pr_lookups = observe_status(
             context=context,
@@ -195,7 +197,7 @@ def _run_status(
 
 def _prepare_status_selections(
     *,
-    context: CommandContext,
+    inputs: SelectionInputs,
     selectors: tuple[ViewSelector, ...],
 ) -> list[tuple[ViewSelector, PreparedLocalStack | CliError, tuple[ui.Message, ...]]]:
     selections: list[
@@ -204,7 +206,7 @@ def _prepare_status_selections(
     stack_keys: set[tuple[str, ...]] = set()
     for selector in selectors:
         try:
-            prepared, notes = _prepare_status_selector(context=context, selector=selector)
+            prepared, notes = _prepare_status_selector(inputs=inputs, selector=selector)
         except CliError as error:
             if len(selectors) == 1:
                 # Without a report, preserve the selection error's category.
@@ -223,29 +225,26 @@ def _prepare_status_selections(
 
 def _prepare_status_selector(
     *,
-    context: CommandContext,
+    inputs: SelectionInputs,
     selector: ViewSelector,
 ) -> tuple[PreparedLocalStack, tuple[ui.Message, ...]]:
     if selector.kind == "pr":
         resolved_revset, note = resolve_linked_change_for_pr(
-            context=context,
+            inputs=inputs,
             pr_reference=selector.value,
             revset=None,
         )
         prepared = _prepare_status_with_spinner(
-            context=context,
+            inputs=inputs,
             containing_change_id=resolved_revset,
             revset=None,
         )
         return prepared, (note,)
     resolved_revset = selector.value
-    containing_change_id = _change_id_selector(
-        context=context,
-        value=resolved_revset,
-    )
+    containing_change_id = _change_id_selector(jj_client=inputs.jj_client, value=resolved_revset)
     return (
         _prepare_status_with_spinner(
-            context=context,
+            inputs=inputs,
             revset=None if containing_change_id is not None else resolved_revset,
             containing_change_id=containing_change_id,
         ),
@@ -253,13 +252,13 @@ def _prepare_status_selector(
     )
 
 
-def _change_id_selector(*, context: CommandContext, value: str) -> str | None:
+def _change_id_selector(*, jj_client: JjClient, value: str) -> str | None:
     """Recognize a bare change ID without misclassifying a bookmark."""
 
     if not is_change_id_prefix(value):
         return None
     try:
-        change = context.jj_client.resolve_commit(value)
+        change = jj_client.resolve_commit(value)
     except JjCommandError as error:
         if divergent_change_id_from_error(error) == value:
             return value
@@ -273,12 +272,12 @@ def _change_id_selector(*, context: CommandContext, value: str) -> str | None:
 def _prepare_status_with_spinner(
     *,
     containing_change_id: str | None = None,
-    context: CommandContext,
+    inputs: SelectionInputs,
     revset: str | None,
 ) -> PreparedLocalStack:
     with console.spinner(description="Inspecting jj stack"):
         return prepare_local_stack(
-            context=context,
+            inputs=inputs,
             containing_change_id=containing_change_id,
             fetch_remote_state=False,
             inspection_mode=True,
