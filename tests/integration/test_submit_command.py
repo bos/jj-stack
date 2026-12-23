@@ -532,8 +532,7 @@ def test_submit_external_base_stops_before_changing_children_when_parent_is_unsu
         run_command(["jj", "edit", child.change_id], repo)
         if problem == "head_lag":
             parent_pr.lagging_head = parent.commit_id
-    # Reading the PR lets the fake record a moved head before the snapshot below.
-    parent_pr.to_graphql_payload(fake_repo)
+    parent_pr.refresh_head_sha(fake_repo, fake_repo.branch_heads())
     refs_before = remote_refs(fake_repo.git_dir)
     prs_before = deepcopy(fake_repo.prs)
     stacks_before = dict(fake_repo.github_stacks)

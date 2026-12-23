@@ -102,8 +102,10 @@ class FakeGithubPR:
     def graphql_state(self) -> str:
         return "merged" if self.merged_at is not None else self.state
 
-    def to_graphql_payload(self, repo: FakeGithubRepo) -> dict[str, object]:
-        head_target = self._refresh_head_sha(repo)
+    def to_graphql_payload(
+        self, repo: FakeGithubRepo, heads: dict[str, str]
+    ) -> dict[str, object]:
+        head_target = self.refresh_head_sha(repo, heads)
         required = frozenset(name for rules in repo.requirements(self) for name in rules.checks)
         return {
             "baseRefName": self.base_ref,
@@ -130,7 +132,7 @@ class FakeGithubPR:
             else {
                 # Stable synthetic identity; the fake does not write a test merge commit.
                 "oid": hashlib.sha256(
-                    f"{self.head_sha}:{repo.ref_target(self.base_ref)}".encode()
+                    f"{self.head_sha}:{heads.get(self.base_ref)}".encode()
                 ).hexdigest()[:40],
                 "statusCheckRollup": _check_rollup(self.merge_checks, required=required),
             },
@@ -138,19 +140,15 @@ class FakeGithubPR:
             "url": f"{_WEB_ORIGIN}/{repo.full_name}/pull/{self.number}",
         }
 
-    def _refresh_head_sha(self, repo: FakeGithubRepo) -> str | None:
+    def refresh_head_sha(self, repo: FakeGithubRepo, heads: dict[str, str]) -> str | None:
         """Track the head branch; like GitHub, keep the last sha once the branch is gone."""
 
-        current_head = repo.ref_target(self.head_ref)
-        if current_head is not None:
-            if current_head != self.head_sha and not repo.is_ancestor(
-                self.head_sha,
-                current_head,
-            ):
-                repo.pr_force_pushes.setdefault(self.number, []).append(
-                    (self.head_sha, current_head)
-                )
-            self.head_sha = current_head
+        current_head = heads.get(self.head_ref)
+        if current_head is None:
+            return None
+        if current_head != self.head_sha and not repo.is_ancestor(self.head_sha, current_head):
+            repo.pr_force_pushes.setdefault(self.number, []).append((self.head_sha, current_head))
+        self.head_sha = current_head
         return current_head
 
 
@@ -548,44 +546,22 @@ class FakeGithubRepo:
                 return stack_number
         return None
 
-    def refresh_pr_state(
-        self,
-        pr: FakeGithubPR,
-        *,
-        branch_heads: dict[str, str] | None = None,
-    ) -> None:
+    def refresh_prs(self, prs: Iterable[FakeGithubPR], heads: dict[str, str]) -> None:
         # GitHub eventually detects a pushed head reachable from its existing base. This fake
         # observes it synchronously; base edits separately reject an already-reachable head.
-        if not self.auto_merge_reachable_heads or pr.state != "open":
+        if not self.auto_merge_reachable_heads:
             return
-        if branch_heads is None:
-            branch_heads = self.branch_heads()
-        base_commit = branch_heads.get(pr.base_ref)
-        head_commit = branch_heads.get(pr.head_ref)
-        if base_commit is None or head_commit is None:
-            return
-        if not self.is_ancestor(head_commit, base_commit):
-            return
-        if pr.merged_at is None:
-            pr.merged_at = datetime.now(UTC).isoformat().replace("+00:00", "Z")
-        pr.merge_commit_sha = head_commit
-        self.update_pr_state(
-            pr,
-            state="closed",
-        )
-
-    def refresh_prs(
-        self,
-        prs: Iterable[FakeGithubPR],
-    ) -> None:
-        """Refresh many pull requests off one shared branch-head snapshot."""
-
-        to_refresh = [candidate for candidate in prs if candidate.state == "open"]
-        if not to_refresh:
-            return
-        branch_heads = self.branch_heads()
-        for pr in to_refresh:
-            self.refresh_pr_state(pr, branch_heads=branch_heads)
+        for pr in prs:
+            if pr.state != "open":
+                continue
+            base = heads.get(pr.base_ref)
+            head = heads.get(pr.head_ref)
+            if base is None or head is None or not self.is_ancestor(head, base):
+                continue
+            if pr.merged_at is None:
+                pr.merged_at = datetime.now(UTC).isoformat().replace("+00:00", "Z")
+            pr.merge_commit_sha = head
+            self.update_pr_state(pr, state="closed")
 
     def update_pr_base(
         self,
@@ -1128,9 +1104,13 @@ def _register_github_stack_routes(app: FastAPI, fake_repo: FakeGithubRepo) -> No
     @app.get("/repos/{owner}/{repo_name}/stacks")
     async def list_stacks(owner: str, repo_name: str) -> list[dict[str, object]]:
         repo = _get_repo(fake_repo, owner, repo_name)
+        stacks = _github_stacks(repo)
+        if not stacks:
+            return []
+        heads = repo.branch_heads()
         return [
-            _stack_payload(repo, number, members)
-            for number, members in sorted(_github_stacks(repo).items())
+            _stack_payload(repo, number, members, heads)
+            for number, members in sorted(stacks.items())
         ]
 
     @app.get("/repos/{owner}/{repo_name}/stacks/{stack_number}")
@@ -1550,7 +1530,8 @@ def _run_pr_mutation(repo: FakeGithubRepo, mutation: str, fields: object) -> dic
     except _MutationRefused as refusal:
         error = {"type": "UNPROCESSABLE", "path": [mutation], "message": str(refusal)}
         return {"data": {mutation: None}, "errors": [error]}
-    return {"data": {mutation: {"pullRequest": pr.to_graphql_payload(repo)}}}
+    payload = pr.to_graphql_payload(repo, repo.branch_heads())
+    return {"data": {mutation: {"pullRequest": payload}}}
 
 
 def _apply_pr_mutation(
@@ -1576,7 +1557,7 @@ def _apply_pr_mutation(
     pr = repo.find_pr_by_node_id(_require_string(fields, "pullRequestId"))
     if pr is None:
         raise HTTPException(status_code=404, detail="Not Found")
-    repo.refresh_pr_state(pr)
+    repo.refresh_prs((pr,), repo.branch_heads())
     if mutation == "updatePullRequest":
         _update_pr(repo, pr, fields)
     else:
@@ -1657,24 +1638,22 @@ def _stack_payload(
     repo: FakeGithubRepo,
     number: int,
     members: tuple[int, ...],
+    heads: dict[str, str] | None = None,
 ) -> dict[str, object]:
-    return {
-        "number": number,
-        "pull_requests": [_stack_pr_payload(repo, pr_number) for pr_number in members],
-    }
-
-
-def _stack_pr_payload(
-    repo: FakeGithubRepo,
-    pr_number: int,
-) -> dict[str, object]:
-    pr = repo.prs[pr_number]
-    pr._refresh_head_sha(repo)
-    return {
-        "head": {"ref": pr.head_ref, "sha": pr.head_sha},
-        "merged_at": pr.merged_at,
-        "number": pr_number,
-    }
+    if heads is None:
+        heads = repo.branch_heads()
+    pull_requests = []
+    for pr_number in members:
+        pr = repo.prs[pr_number]
+        pr.refresh_head_sha(repo, heads)
+        pull_requests.append(
+            {
+                "head": {"ref": pr.head_ref, "sha": pr.head_sha},
+                "merged_at": pr.merged_at,
+                "number": pr_number,
+            }
+        )
+    return {"number": number, "pull_requests": pull_requests}
 
 
 def _stack_merge_payload(
@@ -1785,7 +1764,7 @@ def _validate_stack_members(
     if any(pr is None for pr in prs.values()):
         raise HTTPException(status_code=422, detail="Pull request does not exist.")
     resolved = {number: pr for number, pr in prs.items() if pr is not None}
-    repo.refresh_prs(resolved.values())
+    repo.refresh_prs(resolved.values(), repo.branch_heads())
     for number in admitted_members:
         if resolved[number].auto_merge_enabled:
             raise HTTPException(
@@ -1904,6 +1883,7 @@ def _graphql_repo_payload(
             ref_queries.append((alias, ref_kind, ref_value, first, states))
 
     if ref_queries:
+        heads = None
         payload: dict[str, object] = {}
         for alias, ref_kind, ref_value, first, states in ref_queries:
             matching_prs = [
@@ -1911,14 +1891,18 @@ def _graphql_repo_payload(
                 for pr in repo.prs.values()
                 if (pr.head_ref if ref_kind == "head" else pr.base_ref) == ref_value
             ]
-            repo.refresh_prs(matching_prs)
+            if not matching_prs:
+                payload[alias] = {"nodes": []}
+                continue
+            if heads is None:
+                heads = repo.branch_heads()
+            repo.refresh_prs(matching_prs, heads)
             matching_prs = sorted(
                 (pr for pr in matching_prs if not states or pr.graphql_state in states),
                 key=lambda candidate: candidate.number,
             )
-            payload[alias] = {
-                "nodes": [_graphql_pr_payload(pr=pr, repo=repo) for pr in matching_prs][:first]
-            }
+            nodes = [_graphql_pr_payload(pr, repo, heads) for pr in matching_prs]
+            payload[alias] = {"nodes": nodes[:first]}
         return payload
 
     pr_number_queries: list[tuple[str, int]] = []
@@ -1944,14 +1928,15 @@ def _graphql_repo_payload(
         for _alias, pr_number in pr_number_queries
         if (pr := repo.prs.get(pr_number)) is not None
     ]
-    repo.refresh_prs(requested_prs)
+    heads = repo.branch_heads() if requested_prs else {}
+    repo.refresh_prs(requested_prs, heads)
     for alias, pr_number in pr_number_queries:
         pr = repo.prs.get(pr_number)
         if pr is None:
             payload[alias] = None
             continue
-        graphql_payload = _graphql_pr_payload(pr=pr, repo=repo)
-        landing = repo.ref_target(repo.landing_branch(pr))
+        graphql_payload = _graphql_pr_payload(pr, repo, heads)
+        landing = heads.get(repo.landing_branch(pr))
         if "compare(" in query and graphql_payload.get("headRef") and landing is not None:
             behind = repo._run_backing_git("rev-list", "--count", f"{pr.head_sha}..{landing}")
             graphql_payload["headRef"] = {
@@ -1998,11 +1983,12 @@ def _graphql_branch_targets(
         rf"^\s*(branch_\d+): ref\(qualifiedName: ({_GRAPHQL_VARIABLE_PATTERN})\)",
         re.MULTILINE,
     )
+    heads = repo.branch_heads()
     for match in pattern.finditer(query):
         alias, encoded_ref = match.groups()
         qualified_ref = _resolve_graphql_string(encoded_ref, variables)
         branch = qualified_ref.removeprefix("refs/heads/")
-        target = repo.ref_target(branch)
+        target = heads.get(branch)
         payload[alias] = (
             None
             if target is None or not qualified_ref.startswith("refs/heads/")
@@ -2026,10 +2012,11 @@ def _graphql_branch_rules(
         rf"^\s*(branch_\d+): ref\(qualifiedName: ({_GRAPHQL_VARIABLE_PATTERN})\)",
         re.MULTILINE,
     )
+    heads = repo.branch_heads()
     for match in pattern.finditer(query):
         alias, encoded_ref = match.groups()
         branch = _resolve_graphql_string(encoded_ref, variables).removeprefix("refs/heads/")
-        if repo.ref_target(branch) is None:
+        if branch not in heads:
             payload[alias] = None
             continue
         classic = repo.branch_protection.get(branch)
@@ -2097,8 +2084,10 @@ def _graphql_branch_targets_by_suffix(
     return payload
 
 
-def _graphql_pr_payload(*, pr: FakeGithubPR, repo: FakeGithubRepo) -> dict[str, object]:
-    payload = pr.to_graphql_payload(repo)
+def _graphql_pr_payload(
+    pr: FakeGithubPR, repo: FakeGithubRepo, heads: dict[str, str]
+) -> dict[str, object]:
+    payload = pr.to_graphql_payload(repo, heads)
     payload["reviewDecision"] = _graphql_review_decision(repo, pr.number)
     payload["latestOpinionatedReviews"] = {
         "nodes": _latest_opinionated_review_payloads(repo, pr.number)
