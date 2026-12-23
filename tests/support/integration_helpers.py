@@ -11,16 +11,15 @@ from collections.abc import Callable
 from pathlib import Path
 
 import httpx2
+import pytest
 
-import jj_stack.bootstrap
-import jj_stack.github.resolution
 from jj_stack.github.client import GithubClient, GithubClientError
 from jj_stack.github.resolution import GithubRepoAddress
 from jj_stack.identifiers import CommitId, short_change_id
 from jj_stack.jj.client import JjClient, PRRefUpdate
 from jj_stack.models.stack import LocalStack
 from jj_stack.stack.selected import select_stack_path
-from jj_stack.state.store import TrackingStore
+from jj_stack.state.store import TrackingStore, resolve_state_path
 
 from .fake_github import (
     FakeGithubRepo,
@@ -34,13 +33,14 @@ _SHARED_TEMPLATE_ROOT: Path | None = None
 _TEMPLATE_MEMO: dict[str, Path] = {}
 
 
-def fake_github_client_wiring(
-    fake_repo: FakeGithubRepo,
-    app,
+def patch_github_client_builders(
+    monkeypatch,
     *,
+    app,
+    fake_repo: FakeGithubRepo,
     client_type: type[GithubClient] = GithubClient,
-) -> tuple[Callable[..., GithubClient], Callable[..., GithubRepoAddress]]:
-    """Return the client builder and repo-address stubs for a fake server."""
+) -> None:
+    """Point every command at the fake GitHub app through the two production seams."""
 
     def build_github_client(*, repo: GithubRepoAddress, token: str | None) -> GithubClient:
         return client_type(
@@ -57,23 +57,6 @@ def fake_github_client_wiring(
             repo=fake_repo.name,
         )
 
-    return build_github_client, parse_github_repo
-
-
-def patch_github_client_builders(
-    monkeypatch,
-    *,
-    app,
-    fake_repo: FakeGithubRepo,
-    client_type: type[GithubClient] = GithubClient,
-) -> None:
-    """Point every command at the fake GitHub app through the two production seams."""
-
-    build_github_client, parse_github_repo = fake_github_client_wiring(
-        fake_repo,
-        app,
-        client_type=client_type,
-    )
     monkeypatch.setattr("jj_stack.bootstrap.build_github_client", build_github_client)
     monkeypatch.setattr("jj_stack.github.resolution.parse_github_repo", parse_github_repo)
 
@@ -90,7 +73,7 @@ def configure_fake_github_environment(
     fake_repo: FakeGithubRepo,
     monkeypatch,
     tmp_path: Path,
-    extra_config_lines: list[str] | None,
+    extra_config_lines: list[str] | None = None,
 ) -> Path:
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state-home"))
     config_path = write_fake_github_config(
@@ -113,13 +96,9 @@ def _copy_fake_github_repo_from_template(
     shutil.copytree(template_root / "repo", tmp_path / "repo")
     shutil.copytree(template_root / "remotes", tmp_path / "remotes")
     repo = tmp_path / "repo"
-    git_dir = tmp_path / "remotes" / _TEMPLATE_OWNER / f"{_TEMPLATE_NAME}.git"
-    run_command(["jj", "git", "remote", "set-url", "origin", str(git_dir)], repo)
-    fake_repo = FakeGithubRepo(
-        git_dir=git_dir,
-        name=_TEMPLATE_NAME,
-        owner=_TEMPLATE_OWNER,
-    )
+    fake_repo: FakeGithubRepo = pickle.loads((template_root / "fake_repo.pkl").read_bytes())
+    fake_repo.git_dir = tmp_path / "remotes" / fake_repo.owner / f"{fake_repo.name}.git"
+    run_command(["jj", "git", "remote", "set-url", "origin", str(fake_repo.git_dir)], repo)
     return repo, fake_repo
 
 
@@ -155,7 +134,7 @@ def set_shared_template_root(root: Path) -> None:
     _SHARED_TEMPLATE_ROOT = root
 
 
-def _template_dir(name: str, build: Callable[[Path], None]) -> Path:
+def _template_dir(name: str, build: Callable[[Path], FakeGithubRepo]) -> Path:
     """Return a cached template directory, building it at most once per session.
 
     Workers coordinate through an atomic lock directory. One worker builds and
@@ -171,7 +150,7 @@ def _template_dir(name: str, build: Callable[[Path], None]) -> Path:
         raise RuntimeError("set_shared_template_root() has not run in this session.")
     root.mkdir(parents=True, exist_ok=True)
     target = root / name
-    ready = target / ".template-ready"
+    ready = target / "fake_repo.pkl"
     lock = root / f".{name}.lock"
     deadline = time.monotonic() + 120
     while not ready.is_file():
@@ -189,8 +168,8 @@ def _template_dir(name: str, build: Callable[[Path], None]) -> Path:
             if ready.is_file():
                 break
             shutil.rmtree(build_dir, ignore_errors=True)
-            build(build_dir)
-            (build_dir / ".template-ready").touch()
+            fake_repo = build(build_dir)
+            (build_dir / ready.name).write_bytes(pickle.dumps(fake_repo))
             os.rename(build_dir, target)
         finally:
             shutil.rmtree(build_dir, ignore_errors=True)
@@ -200,8 +179,9 @@ def _template_dir(name: str, build: Callable[[Path], None]) -> Path:
 
 
 def _get_cached_template() -> Path:
-    def build(root: Path) -> None:
-        _init_fake_github_repo_fresh(root, with_remote=True)
+    def build(root: Path) -> FakeGithubRepo:
+        _, fake_repo = _init_fake_github_repo_fresh(root, with_remote=True)
+        return fake_repo
 
     return _template_dir("base", build)
 
@@ -217,59 +197,29 @@ def init_fake_github_repo(
     return _copy_fake_github_repo_from_template(tmp_path, template_root)
 
 
-def _build_submitted_stack_template(template_root: Path, size: int) -> None:
+def _build_submitted_stack_template(template_root: Path, size: int) -> FakeGithubRepo:
     from jj_stack.cli import main
 
-    prior_state_home = os.environ.get("XDG_STATE_HOME")
-    os.environ["XDG_STATE_HOME"] = str(template_root / "state-home")
+    repo, fake_repo = _copy_fake_github_repo_from_template(template_root, _get_cached_template())
+    for index in range(1, size + 1):
+        commit_file(repo, f"feature {index}", f"feature-{index}.txt")
 
-    saved_attrs: list[tuple[object, str, object]] = []
-    try:
-        repo, fake_repo = _copy_fake_github_repo_from_template(
-            template_root, _get_cached_template()
+    # Lazy template creation must not leak patches or submit output into the first test.
+    with (
+        pytest.MonkeyPatch.context() as patch,
+        contextlib.redirect_stdout(io.StringIO()),
+        contextlib.redirect_stderr(io.StringIO()),
+    ):
+        config_path = configure_fake_github_environment(
+            fake_repo=fake_repo, monkeypatch=patch, tmp_path=template_root
         )
-        for index in range(1, size + 1):
-            commit_file(repo, f"feature {index}", f"feature-{index}.txt")
-
-        app = create_app(fake_repo)
-        build_github_client, parse_github_repo = fake_github_client_wiring(fake_repo, app)
-
-        for module, attr, new in (
-            (jj_stack.bootstrap, "build_github_client", build_github_client),
-            (jj_stack.github.resolution, "parse_github_repo", parse_github_repo),
-        ):
-            saved_attrs.append((module, attr, getattr(module, attr)))
-            setattr(module, attr, new)
-
-        config_path = write_fake_github_config(template_root)
-        # The template is built lazily inside the first test that calls the
-        # helper, so pytest's capsys is active. Any output produced here would
-        # remain in that test's buffer and be asserted against. Future templates
-        # that run production code during build must redirect stdout/stderr too.
-        with (
-            contextlib.redirect_stdout(io.StringIO()),
-            contextlib.redirect_stderr(io.StringIO()),
-        ):
-            exit_code = main(
-                ["--config-file", str(config_path), "--repository", str(repo), "submit"]
-            )
+        exit_code = main(["--config-file", str(config_path), "--repository", str(repo), "submit"])
         if exit_code != 0:
             raise RuntimeError(f"submitted-stack template build failed: exit {exit_code}")
-        JjClient(repo).ensure_pr_branch_fetch_isolation(
-            remote="origin",
-        )
-
-        (template_root / "fake_repo.pkl").write_bytes(pickle.dumps(fake_repo))
-        # The template directory may be renamed after the build completes, so
-        # the state-home key derived from the build path must be recorded now.
-        (template_root / "repo-state-hash").write_text(_repo_state_hash(repo), encoding="utf-8")
-    finally:
-        for mod, attr, original in saved_attrs:
-            setattr(mod, attr, original)
-        if prior_state_home is None:
-            os.environ.pop("XDG_STATE_HOME", None)
-        else:
-            os.environ["XDG_STATE_HOME"] = prior_state_home
+        JjClient(repo).ensure_pr_branch_fetch_isolation(remote="origin")
+        # The state path depends on the checkout location, which changes for every copy.
+        resolve_state_path(repo).rename(template_root / "tracking.json")
+    return fake_repo
 
 
 def init_fake_github_repo_with_submitted_feature(
@@ -307,27 +257,15 @@ def init_fake_github_repo_with_submitted_stack(
 
     repo, fake_repo = _copy_fake_github_repo_from_template(tmp_path, template)
 
-    template_state_home = template / "state-home"
-    test_state_home = tmp_path / "state-home"
-    if template_state_home.exists():
-        shutil.copytree(template_state_home, test_state_home, dirs_exist_ok=True)
-        template_repos_root = test_state_home / "jj-stack" / "repos"
-        template_hash = (template / "repo-state-hash").read_text(encoding="utf-8").strip()
-        test_hash = _repo_state_hash(repo)
-        if template_hash != test_hash:
-            src = template_repos_root / template_hash
-            if src.exists():
-                (template_repos_root / test_hash).mkdir(parents=True, exist_ok=True)
-                for entry in src.iterdir():
-                    entry.rename(template_repos_root / test_hash / entry.name)
-                src.rmdir()
-
-    pickled = pickle.loads((template / "fake_repo.pkl").read_bytes())
-    pickled.git_dir = fake_repo.git_dir
-    return repo, pickled
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("XDG_STATE_HOME", str(tmp_path / "state-home"))
+        destination = resolve_state_path(repo)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(template / "tracking.json", destination)
+    return repo, fake_repo
 
 
-def _build_manual_pr_template(template_root: Path) -> None:
+def _build_manual_pr_template(template_root: Path) -> FakeGithubRepo:
     """Build a template with `feature 1` committed and a manually created PR.
 
     Unlike the submitted-stack template this never runs jj-stack `main()`, so it
@@ -355,7 +293,7 @@ def _build_manual_pr_template(template_root: Path) -> None:
         head_ref=manual_bookmark,
         title="manual title",
     )
-    (template_root / "fake_repo.pkl").write_bytes(pickle.dumps(fake_repo))
+    return fake_repo
 
 
 def init_fake_github_repo_with_manual_pr(
@@ -368,17 +306,7 @@ def init_fake_github_repo_with_manual_pr(
     returned `fake_repo`.
     """
     template = _template_dir("manual-pr", _build_manual_pr_template)
-    repo, fake_repo = _copy_fake_github_repo_from_template(tmp_path, template)
-    pickled = pickle.loads((template / "fake_repo.pkl").read_bytes())
-    pickled.git_dir = fake_repo.git_dir
-    return repo, pickled
-
-
-def _repo_state_hash(repo_root: Path) -> str:
-    import hashlib
-
-    storage_root = (repo_root / ".jj" / "repo").resolve()
-    return hashlib.sha256(str(storage_root).encode("utf-8")).hexdigest()
+    return _copy_fake_github_repo_from_template(tmp_path, template)
 
 
 def init_repo(
