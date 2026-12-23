@@ -242,9 +242,8 @@ class _SubmitObservation:
     observed_stacks: tuple[GithubStack, ...]
     prepared_changes: tuple[PreparedSubmitChange, ...]
     prepared_inputs: PublicationInputs
-    remote_targets: dict[str, CommitId]
+    known_targets: dict[str, CommitId]
     trunk: ObservedTrunk
-    trunk_targets: dict[str, CommitId]
 
     @property
     def changes(self) -> tuple[LocalCommit, ...]:
@@ -629,9 +628,8 @@ async def _observe_submit(
         observed_stacks=observed_stacks,
         prepared_changes=prepared_changes,
         prepared_inputs=prepared_inputs,
-        remote_targets=remote_targets,
+        known_targets=trunk_targets | remote_targets,
         trunk=ObservedTrunk(github_repo=github_repo_state, branch=trunk_branch),
-        trunk_targets=trunk_targets,
     )
 
 
@@ -664,9 +662,8 @@ async def _publish_observed(
         run,
         prepared_inputs=observed.prepared_inputs,
         pr_plans=pr_plans,
-        remote_targets=observed.remote_targets,
+        known_targets=observed.known_targets,
         retry_hint=retry_hint,
         observed_stacks=observed.observed_stacks,
         trunk=observed.trunk,
-        trunk_targets=observed.trunk_targets,
     )

@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import jj_stack.ui as ui
+from jj_stack.commands.github_run import GithubRun
 from jj_stack.concurrency import run_bounded_tasks
 from jj_stack.errors import CliError
 from jj_stack.formatting import format_pr_label
 from jj_stack.github.client import GithubClient, GithubClientError
 from jj_stack.identifiers import CommitId
-from jj_stack.jj.client import JjClient
 from jj_stack.models.github import GithubPR
 
 from .models import PRSyncPlan
@@ -32,39 +32,36 @@ async def retarget_pr_bases_before_branch_push(
     )
 
 
-def predict_prs_auto_closed_by_push(
+async def predict_prs_auto_closed_by_push(
+    run: GithubRun,
     *,
-    jj_client: JjClient,
     plans: tuple[PRSyncPlan, ...],
-    remote_targets: dict[str, CommitId],
+    known_targets: dict[str, CommitId],
 ) -> tuple[GithubPR, ...]:
-    """Pending PRs that GitHub will auto-close (as merged) after the planned push.
+    """Find open PRs whose current base will contain their head after the atomic push."""
 
-    GitHub auto-closes an open PR when its head ref becomes contained in its base
-    ref. The push moves head and, transitively through the planned stacked branch
-    updates, base, so the prediction uses the post-push commit IDs each ref will
-    hold.
-    """
-
-    push_targets = {plan.prepared.branch: plan.prepared.change.commit_id for plan in plans}
-    candidates: list[tuple[CommitId, CommitId, GithubPR]] = []
-    for plan in plans:
-        pr = plan.prepared.pr
-        if pr is None or pr.state != "open":
-            continue
-        # The PR's head is the plan's own branch.
-        head_after_push = plan.prepared.change.commit_id
-        base_after_push = push_targets.get(pr.base.ref, remote_targets.get(pr.base.ref))
-        if base_after_push is None:
-            continue
-        candidates.append((head_after_push, base_after_push, pr))
-
-    if not candidates:
+    if not any(plan.prepared.remote_action == "pushed" for plan in plans):
         return ()
-    auto_close_heads = jj_client.query_paired_ancestor_membership(
-        tuple((head, base) for head, base, _ in candidates),
+
+    # A reordered stack can move both ends of a PR. Planned targets take precedence
+    # over observed tips, and only bases outside both sets need another GitHub read.
+    targets = known_targets.copy()
+    open_prs: list[tuple[CommitId, GithubPR]] = []
+    for plan in plans:
+        prepared = plan.prepared
+        targets[prepared.branch] = prepared.change.commit_id
+        if prepared.pr is not None and prepared.pr.state == "open":
+            open_prs.append((prepared.change.commit_id, prepared.pr))
+    missing = tuple(
+        dict.fromkeys(pr.base.ref for _, pr in open_prs if pr.base.ref not in targets)
     )
-    return tuple(pr for head, _, pr in candidates if head in auto_close_heads)
+    if missing:
+        targets.update(await run.github.get_branch_targets(branches=missing))
+
+    auto_close_heads = run.context.jj_client.query_paired_ancestor_membership(
+        tuple((head, targets[pr.base.ref]) for head, pr in open_prs if pr.base.ref in targets)
+    )
+    return tuple(pr for head, pr in open_prs if head in auto_close_heads)
 
 
 async def _retarget_pr_base_before_branch_push(

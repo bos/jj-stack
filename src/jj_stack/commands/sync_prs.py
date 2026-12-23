@@ -15,7 +15,7 @@ from jj_stack.commands.submit.models import PreparedSubmitChange, PRMetadataActi
 from jj_stack.commands.submit.publication import plan_pr_updates, publish_prepared
 from jj_stack.errors import CliError, ConflictedStackError
 from jj_stack.github.error_messages import read_or_stop
-from jj_stack.identifiers import ChangeId, CommitId, short_change_id
+from jj_stack.identifiers import ChangeId, short_change_id
 from jj_stack.jj.client import change_ids_revset
 from jj_stack.models.github import GithubStack
 from jj_stack.stack.convergence_models import SelectedConvergencePlan
@@ -75,7 +75,6 @@ async def refresh_selected_prs(
             t"{ui.cmd(f'jj-stack submit {short_change_id(selected_ids[-1])}')}.",
         ) from error
     prepared: list[PreparedSubmitChange] = []
-    remote_targets: dict[str, CommitId] = {}
     drafts: dict[ChangeId, bool] = {}
     for change in path.stack.changes:
         change_id = change.change_id
@@ -89,8 +88,6 @@ async def refresh_selected_prs(
             )
         )
         drafts[change_id] = pr.is_draft
-        # Sync planning checked that the PR head and remote branch name the same commit.
-        remote_targets[pr.head.ref] = pr.head.sha
     changes = tuple(prepared)
     descriptions = preserve_external_pr_text(
         descriptions=inputs.generated_pr_descriptions,
@@ -128,11 +125,10 @@ async def refresh_selected_prs(
         run,
         prepared_inputs=inputs,
         pr_plans=plans,
-        remote_targets=remote_targets,
         retry_hint=(retry_hint, "."),
         observed_stacks=github_stacks,
         trunk=trunk,
-        trunk_targets={trunk.branch: path.stack.trunk.commit_id},
+        known_targets={trunk.branch: path.stack.trunk.commit_id},
     )
 
 

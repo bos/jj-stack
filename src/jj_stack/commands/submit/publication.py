@@ -87,40 +87,17 @@ async def publish_prepared(
     *,
     prepared_inputs: PublicationInputs,
     pr_plans: tuple[PRSyncPlan, ...],
-    remote_targets: dict[str, CommitId],
+    known_targets: dict[str, CommitId],
     retry_hint: ui.Message,
     observed_stacks: tuple[GithubStack, ...],
     trunk: ObservedTrunk,
-    trunk_targets: dict[str, CommitId],
 ) -> None:
     github_client = run.github
     client = prepared_inputs.client
     state = prepared_inputs.state
     prepared_changes = tuple(plan.prepared for plan in pr_plans)
-    pushes_pr_branches = any(change.remote_action == "pushed" for change in prepared_changes)
-    planned_branches = {change.branch for change in prepared_changes}
-    observed_base_refs = tuple(
-        dict.fromkeys(
-            pr.base.ref
-            for plan in pr_plans
-            if (pr := plan.prepared.pr) is not None
-            and pr.state == "open"
-            and pr.base.ref not in planned_branches
-            and pr.base.ref not in trunk_targets
-            and pr.base.ref not in remote_targets
-        )
-    )
-    observed_base_targets = await github_client.get_branch_targets(
-        branches=observed_base_refs,
-    )
-    retarget_prs = (
-        predict_prs_auto_closed_by_push(
-            jj_client=client,
-            plans=pr_plans,
-            remote_targets={**trunk_targets, **remote_targets, **observed_base_targets},
-        )
-        if pushes_pr_branches
-        else ()
+    retarget_prs = await predict_prs_auto_closed_by_push(
+        run, plans=pr_plans, known_targets=known_targets
     )
     desired_pr_numbers = tuple(
         plan.prepared.pr.number if plan.prepared.pr is not None else None for plan in pr_plans
