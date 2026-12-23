@@ -53,7 +53,6 @@ from jj_stack.timing import timed
 
 ActionStatus = Literal["applied", "blocked", "planned", "skipped"]
 
-ColorMode = Literal["auto", "always", "never"]
 RequestedColorMode = Literal["always", "auto", "debug", "never"]
 OutputFormat = Literal["text", "jsonl"]
 StyleArg = Style | str
@@ -153,12 +152,14 @@ class _ConfiguredConsole:
 
     def __init__(
         self,
-        console: Console,
+        stream: IO[str],
         *,
+        color: RequestedColorMode | None,
         prefix_style: Style | None,
         start: float | None,
     ) -> None:
-        self._console = console
+        self.stream = stream
+        self.rich = _raw_console(stream, color)
         self._prefix_style = prefix_style
         self._start = start
 
@@ -171,22 +172,20 @@ class _ConfiguredConsole:
         soft_wrap: bool = False,
     ) -> None:
         if self._start is None:
-            self._console.print(
-                *objects, end=end, style=style, markup=markup, soft_wrap=soft_wrap
-            )
+            self.rich.print(*objects, end=end, style=style, markup=markup, soft_wrap=soft_wrap)
             return
 
         if not objects:
             objects = (NewLine(),)
 
-        renderables = self._console._collect_renderables(objects, " ", "", markup=markup)
+        renderables = self.rich._collect_renderables(objects, " ", "", markup=markup)
         wrapped = _TimePrefixedRenderable(
             renderable=Group(*renderables),
             end=end,
             prefix_style=self._prefix_style,
             start=self._start,
         )
-        self._console.print(wrapped, end="", style=style, soft_wrap=soft_wrap)
+        self.rich.print(wrapped, end="", style=style, soft_wrap=soft_wrap)
 
 
 class _NullProgress:
@@ -211,7 +210,7 @@ class _TextSpinner:
 
     def update(self, description: str) -> None:
         if description != self.previous:
-            _STDERR_CONSOLE.print(description, markup=False)
+            _active.stderr.print(description, markup=False)
             self.previous = description
 
 
@@ -260,77 +259,38 @@ class _RichSpinnerHandle:
         self.status.update(description)
 
 
-def _raw_console(stream: IO[str], *, color_mode: ColorMode) -> Console:
-    if color_mode == "always":
-        return Console(
-            file=stream,
-            force_terminal=True,
-            legacy_windows=False,
-            no_color=False,
-        )
-    if color_mode == "never":
+def _raw_console(stream: IO[str], color: RequestedColorMode | None) -> Console:
+    if color in ("always", "debug"):
+        return Console(file=stream, force_terminal=True, legacy_windows=False, no_color=False)
+    if color == "never":
         return Console(file=stream, no_color=True)
     return Console(file=stream)
 
 
-def _build_console(
-    console: Console,
-    *,
-    semantic_styles: SemanticStyles,
-    time_output: bool,
-) -> _ConfiguredConsole:
-    return _ConfiguredConsole(
-        console,
-        prefix_style=semantic_styles.for_labels(("prefix", "timestamp")),
-        start=jj_stack.PROCESS_START if time_output else None,
-    )
+class _ConsoleSession:
+    """Keep both output streams and their shared rendering policy together."""
+
+    def __init__(
+        self,
+        *,
+        stdout: IO[str],
+        stderr: IO[str],
+        color: RequestedColorMode | None = None,
+        styles: SemanticStyles = _NO_STYLES,
+        time_output: bool = False,
+        jsonl: bool = False,
+    ) -> None:
+        self.color = color
+        self.styles = _NO_STYLES if color == "never" else styles
+        self.time_output = time_output
+        self.jsonl = jsonl
+        prefix = self.styles.for_labels(("prefix", "timestamp"))
+        start = jj_stack.PROCESS_START if time_output else None
+        self.stdout = _ConfiguredConsole(stdout, color=color, prefix_style=prefix, start=start)
+        self.stderr = _ConfiguredConsole(stderr, color=color, prefix_style=prefix, start=start)
 
 
-def _build_consoles(
-    *,
-    color_mode: ColorMode = "auto",
-    semantic_styles: SemanticStyles = _NO_STYLES,
-    stderr: IO[str] | None = None,
-    stdout: IO[str] | None = None,
-    time_output: bool = False,
-) -> tuple[_ConfiguredConsole, _ConfiguredConsole, SemanticStyles]:
-    stdout_console = _raw_console(sys.stdout if stdout is None else stdout, color_mode=color_mode)
-    stderr_console = _raw_console(sys.stderr if stderr is None else stderr, color_mode=color_mode)
-    if color_mode == "never":
-        semantic_styles = _NO_STYLES
-    return (
-        _build_console(
-            stdout_console,
-            semantic_styles=semantic_styles,
-            time_output=time_output,
-        ),
-        _build_console(
-            stderr_console,
-            semantic_styles=semantic_styles,
-            time_output=time_output,
-        ),
-        semantic_styles,
-    )
-
-
-_STDOUT_CONSOLE: _ConfiguredConsole
-_STDERR_CONSOLE: _ConfiguredConsole
-_SEMANTIC_STYLES: SemanticStyles
-_EFFECTIVE_COLOR: RequestedColorMode | None = None
-_STDOUT_STREAM: IO[str] = sys.stdout
-_STDERR_STREAM: IO[str] = sys.stderr
-_TIME_OUTPUT = False
-_JSONL = False
-
-
-def rich_color_mode(color_mode: RequestedColorMode | None) -> ColorMode:
-    """Map `jj`-style color modes onto Rich's supported console modes."""
-
-    if color_mode in {"always", "debug"}:
-        return "always"
-    if color_mode == "never":
-        return "never"
-    return "auto"
+_active = _ConsoleSession(stdout=sys.stdout, stderr=sys.stderr)
 
 
 @contextmanager
@@ -350,81 +310,51 @@ def configured_console(
     stdout as JSON Lines instead.
     """
 
-    global _STDOUT_CONSOLE
-    global _STDERR_CONSOLE
-    global _SEMANTIC_STYLES
-    global _EFFECTIVE_COLOR
-    global _STDOUT_STREAM
-    global _STDERR_STREAM
-    global _TIME_OUTPUT
-    global _JSONL
-    previous = (
-        _STDOUT_CONSOLE,
-        _STDERR_CONSOLE,
-        _SEMANTIC_STYLES,
-        _EFFECTIVE_COLOR,
-        _STDOUT_STREAM,
-        _STDERR_STREAM,
-        _TIME_OUTPUT,
-        _JSONL,
-    )
-    _STDOUT_CONSOLE, _STDERR_CONSOLE, _SEMANTIC_STYLES = _build_consoles(
-        color_mode=rich_color_mode(color),
-        semantic_styles=semantic_styles,
-        stderr=stderr,
-        stdout=stdout,
+    global _active
+    previous = _active
+    _active = _ConsoleSession(
+        stdout=sys.stdout if stdout is None else stdout,
+        stderr=sys.stderr if stderr is None else stderr,
+        color=color,
+        styles=semantic_styles,
         time_output=time_output,
+        jsonl=output_format == "jsonl",
     )
-    _EFFECTIVE_COLOR = color
-    _STDOUT_STREAM = sys.stdout if stdout is None else stdout
-    _STDERR_STREAM = sys.stderr if stderr is None else stderr
-    _TIME_OUTPUT = time_output
-    _JSONL = output_format == "jsonl"
     try:
         yield
     finally:
-        (
-            _STDOUT_CONSOLE,
-            _STDERR_CONSOLE,
-            _SEMANTIC_STYLES,
-            _EFFECTIVE_COLOR,
-            _STDOUT_STREAM,
-            _STDERR_STREAM,
-            _TIME_OUTPUT,
-            _JSONL,
-        ) = previous
+        _active = previous
 
 
 def adopt_jj_config(*, color: str | None, colors: Mapping[str, object]) -> None:
     """Apply jj's `ui.color` and theme to the installed consoles; `--color` keeps precedence."""
 
-    global _STDOUT_CONSOLE
-    global _STDERR_CONSOLE
-    global _SEMANTIC_STYLES
-    global _EFFECTIVE_COLOR
-    if _EFFECTIVE_COLOR is None and color in ("always", "auto", "debug", "never"):
-        _EFFECTIVE_COLOR = color
-    _STDOUT_CONSOLE, _STDERR_CONSOLE, _SEMANTIC_STYLES = _build_consoles(
-        color_mode=rich_color_mode(_EFFECTIVE_COLOR),
-        semantic_styles=semantic_styles(colors),
-        stderr=_STDERR_STREAM,
-        stdout=_STDOUT_STREAM,
-        time_output=_TIME_OUTPUT,
+    global _active
+    effective_color = _active.color
+    if effective_color is None and color in ("always", "auto", "debug", "never"):
+        effective_color = color
+    _active = _ConsoleSession(
+        stdout=_active.stdout.stream,
+        stderr=_active.stderr.stream,
+        color=effective_color,
+        styles=semantic_styles(colors),
+        time_output=_active.time_output,
+        jsonl=_active.jsonl,
     )
 
 
 def color_when(*, stdout_is_tty: bool) -> JjColorWhen:
     """Resolve the effective color choice into a `jj --color` value for embedded jj output."""
 
-    if _EFFECTIVE_COLOR in ("always", "debug", "never"):
-        return _EFFECTIVE_COLOR
+    if _active.color in ("always", "debug", "never"):
+        return _active.color
     return "always" if stdout_is_tty else "never"
 
 
 def semantic_style(*labels: str) -> Style | None:
     """Resolve jj semantic color labels into the active Rich style."""
 
-    return _SEMANTIC_STYLES.for_labels(labels)
+    return _active.styles.for_labels(labels)
 
 
 def _render_status_badge(status: ui.StatusBadge) -> Text:
@@ -458,7 +388,7 @@ def style_time_prefix(text: str) -> str:
     style = semantic_style("prefix", "timestamp")
     if style is None:
         return text
-    rich_console = _STDERR_CONSOLE._console
+    rich_console = _active.stderr.rich
     with rich_console.capture() as capture:
         rich_console.print(Text(text, style=style), end="")
     return capture.get()
@@ -497,7 +427,7 @@ def _print(
     soft_wrap: bool,
 ) -> None:
     renderables = tuple(_coerce_renderable(obj) for obj in objects)
-    if not _JSONL:
+    if not _active.jsonl:
         console.print(*renderables, end=end, style=style, soft_wrap=soft_wrap)
         return
     # Render as a wide, colorless terminal would, so tables and hanging indents keep their
@@ -510,30 +440,30 @@ def _print(
 
 
 def _write_jsonl(record: dict[str, object]) -> None:
-    _STDOUT_STREAM.write(json.dumps(record) + "\n")
-    _STDOUT_STREAM.flush()
+    _active.stdout.stream.write(json.dumps(record) + "\n")
+    _active.stdout.stream.flush()
 
 
 def output(*objects: ConsoleObject, end: str = "\n", soft_wrap: bool = False) -> None:
     """Write plain user-facing output to stdout."""
 
-    _print("output", _STDOUT_CONSOLE, objects, end=end, soft_wrap=soft_wrap)
+    _print("output", _active.stdout, objects, end=end, soft_wrap=soft_wrap)
 
 
 def machine_output(payload: object) -> None:
     """Write one JSON payload without terminal rendering, or as a JSONL `result` record."""
 
-    if _JSONL:
+    if _active.jsonl:
         _write_jsonl({"type": "result", "data": payload})
         return
-    _STDOUT_STREAM.write(json.dumps(payload, indent=2) + "\n")
-    _STDOUT_STREAM.flush()
+    _active.stdout.stream.write(json.dumps(payload, indent=2) + "\n")
+    _active.stdout.stream.flush()
 
 
 def jsonl_record(record: dict[str, object]) -> None:
     """Write one typed JSONL record for programs; text output shows nothing extra."""
 
-    if _JSONL:
+    if _active.jsonl:
         _write_jsonl(record)
 
 
@@ -541,20 +471,20 @@ def error(*objects: ConsoleObject, soft_wrap: bool = False) -> None:
     """Write styled error output to stderr."""
 
     style = semantic_style("error heading") or "red"
-    _print("error", _STDERR_CONSOLE, objects, style=style, soft_wrap=soft_wrap)
+    _print("error", _active.stderr, objects, style=style, soft_wrap=soft_wrap)
 
 
 def stderr_output(*objects: ConsoleObject, soft_wrap: bool = False) -> None:
     """Write plain user-facing output to stderr."""
 
-    _print("output", _STDERR_CONSOLE, objects, soft_wrap=soft_wrap)
+    _print("output", _active.stderr, objects, soft_wrap=soft_wrap)
 
 
 def warning(*objects: ConsoleObject, soft_wrap: bool = False) -> None:
     """Write styled warning output to stderr."""
 
     style = semantic_style("warning heading") or "yellow"
-    _print("warning", _STDERR_CONSOLE, objects, style=style, soft_wrap=soft_wrap)
+    _print("warning", _active.stderr, objects, style=style, soft_wrap=soft_wrap)
 
 
 def action_row(*, kind: str | None, status: ActionStatus, body: ui.Message) -> None:
@@ -580,7 +510,7 @@ def note(*objects: ConsoleObject, soft_wrap: bool = False) -> None:
     """Write styled note output to stdout."""
 
     style = semantic_style("hint heading") or "cyan"
-    _print("note", _STDOUT_CONSOLE, objects, style=style, soft_wrap=soft_wrap)
+    _print("note", _active.stdout, objects, style=style, soft_wrap=soft_wrap)
 
 
 @contextmanager
@@ -640,7 +570,7 @@ def spinner(*, description: str, report_changes: bool = False) -> Generator[Spin
     """Render a transient spinner, optionally logging changed status when stderr is redirected."""
 
     with timed("phase", description):
-        if _JSONL:
+        if _active.jsonl:
             with _jsonl_status(description) as handle:
                 yield handle
         elif not _stderr_supports_live_progress():
@@ -648,7 +578,7 @@ def spinner(*, description: str, report_changes: bool = False) -> Generator[Spin
             handle.update(description)
             yield handle
         else:
-            with _STDERR_CONSOLE._console.status(description) as status, _live_display(status):
+            with _active.stderr.rich.status(description) as status, _live_display(status):
                 yield _RichSpinnerHandle(status=status)
 
 
@@ -659,7 +589,7 @@ def progress(*, description: str, total: int) -> Generator[ProgressLike]:
     if total <= 0:
         yield _NullProgress()
         return
-    if _JSONL:
+    if _active.jsonl:
         with _jsonl_status(description, total=total) as handle:
             yield handle
         return
@@ -673,7 +603,7 @@ def progress(*, description: str, total: int) -> Generator[ProgressLike]:
             TextColumn("{task.description}"),
             BarColumn(),
             TaskProgressColumn(),
-            console=_STDERR_CONSOLE._console,
+            console=_active.stderr.rich,
             transient=True,
         ) as progress_render,
         _live_display(progress_render),
@@ -684,7 +614,7 @@ def progress(*, description: str, total: int) -> Generator[ProgressLike]:
 
 def _stderr_supports_live_progress() -> bool:
     try:
-        return bool(_STDERR_STREAM.isatty())
+        return bool(_active.stderr.stream.isatty())
     except OSError:
         return False
 
@@ -712,7 +642,7 @@ def _append_rich_text(
         return
     if isinstance(content, ui.SemanticText):
         semantic = semantic_style(*content.labels)
-        if content.link is not None and _EFFECTIVE_COLOR != "never":
+        if content.link is not None and _active.color != "never":
             semantic = _combine_styles(semantic, Style(link=content.link, underline=True))
         rendered.append(
             content.text,
@@ -796,8 +726,3 @@ def _rstrip_line_segments(line: list[Segment]) -> list[Segment]:
         last = trimmed[-1]
         trimmed[-1] = Segment(last.text.rstrip(), last.style, last.control)
     return trimmed
-
-
-# The import-time consoles only serve output emitted before `configured_console` installs
-# the ones that carry the invocation's color choice and jj theme.
-_STDOUT_CONSOLE, _STDERR_CONSOLE, _SEMANTIC_STYLES = _build_consoles()
