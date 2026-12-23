@@ -68,14 +68,13 @@ def _evidence_rows(
             ("Missing required check", t"{name}: {ui.hyperlink(pr.html_url, pr.html_url)}")
         )
     for check in (*details.checks, *details.merge_checks):
-        if check.state in {"SUCCESS", "NEUTRAL", "SKIPPED"}:
+        if check.passed:
             continue
         url = check.url or f"{pr.html_url}/checks"
         rows.append(
             (
                 "Check",
-                t"{check.name}: {check.state.lower().replace('_', ' ')}\n"
-                t"  {ui.hyperlink(url, url)}",
+                t"{check.name}: {check.state_label}\n  {ui.hyperlink(url, url)}",
             )
         )
     return rows

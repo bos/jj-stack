@@ -17,16 +17,6 @@ from jj_stack.models.github_details import GithubCheck, GithubPRMergeDetails
 from .plan import MergeChange
 
 _CHECK_POLL_INTERVAL_SECONDS = 10.0
-_PASSED = {"SUCCESS", "NEUTRAL", "SKIPPED"}
-_FAILED = {
-    "FAILURE",
-    "ERROR",
-    "ACTION_REQUIRED",
-    "CANCELLED",
-    "TIMED_OUT",
-    "STALE",
-    "STARTUP_FAILURE",
-}
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,9 +63,9 @@ def _pending_checks(pr: GithubPR, evidence: GithubPRMergeDetails) -> tuple[str, 
     checks += evidence.merge_checks
     required = tuple(check for check in checks if check.is_required)
     for check in required:
-        if check.state in _FAILED:
+        if check.failed:
             raise _failed_check(pr, check)
-    pending = tuple(check.name for check in required if check.state not in _PASSED)
+    pending = tuple(check.name for check in required if not check.passed)
     return tuple(f"PR #{pr.number}: {name}" for name in (*pending, *evidence.missing_checks))
 
 
@@ -83,6 +73,6 @@ def _failed_check(pr: GithubPR, check: GithubCheck) -> CliError:
     url = check.url or f"{pr.html_url}/checks"
     return CliError(
         t"Required check {check.name} on PR {format_pr_number(pr.number, url=pr.html_url)}: "
-        t"{check.state.lower().replace('_', ' ')}. {ui.hyperlink(url, url)}",
+        t"{check.state_label}. {ui.hyperlink(url, url)}",
         hint="Fix or rerun the required check, then rerun jj-stack merge.",
     )

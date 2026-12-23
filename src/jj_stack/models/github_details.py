@@ -4,6 +4,16 @@ from __future__ import annotations
 
 from pydantic import AliasPath, BaseModel, Field, field_validator, model_validator
 
+_FAILED_STATES = {
+    "FAILURE",
+    "ERROR",
+    "ACTION_REQUIRED",
+    "CANCELLED",
+    "TIMED_OUT",
+    "STALE",
+    "STARTUP_FAILURE",
+}
+
 
 class GithubCheckStateCount(BaseModel):
     state: str
@@ -21,17 +31,7 @@ class GithubCheckCounts(BaseModel):
 
     @property
     def failed(self) -> int | None:
-        return self._count(
-            {
-                "FAILURE",
-                "ERROR",
-                "ACTION_REQUIRED",
-                "CANCELLED",
-                "TIMED_OUT",
-                "STALE",
-                "STARTUP_FAILURE",
-            }
-        )
+        return self._count(_FAILED_STATES)
 
     def _count(self, states: set[str]) -> int | None:
         if self.runs is None or self.statuses is None:
@@ -77,6 +77,18 @@ class GithubCheck(BaseModel):
         validation_alias=AliasPath("checkSuite", "workflowRun", "workflow", "databaseId"),
         exclude=True,
     )
+
+    @property
+    def passed(self) -> bool:
+        return self.state in {"SUCCESS", "NEUTRAL", "SKIPPED"}
+
+    @property
+    def failed(self) -> bool:
+        return self.state in _FAILED_STATES
+
+    @property
+    def state_label(self) -> str:
+        return self.state.lower().replace("_", " ")
 
     @model_validator(mode="before")
     @classmethod

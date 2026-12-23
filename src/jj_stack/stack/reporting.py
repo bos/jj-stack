@@ -265,8 +265,6 @@ def _merge_warnings(pr: GithubPR) -> tuple[str, ...]:
             warnings.append("unresolved review threads")
         warnings.extend(f"missing required check: {name}" for name in details.missing_checks)
         for check in details.merge_checks:
-            if check.state not in {"SUCCESS", "NEUTRAL", "SKIPPED"}:
-                warnings.append(
-                    f"merge check {check.state.lower().replace('_', ' ')}: {check.name}"
-                )
+            if not check.passed:
+                warnings.append(f"merge check {check.state_label}: {check.name}")
     return tuple(warnings)
