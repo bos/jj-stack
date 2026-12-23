@@ -12,13 +12,19 @@ from jj_stack.errors import CliError
 from jj_stack.github.client import GithubClient, GithubClientError
 from jj_stack.github.overview_comments import delete_stack_overview_comment
 from jj_stack.github.resolution import GithubRepoAddress
-from jj_stack.identifiers import CommitId
 from jj_stack.models.github import (
     DEFAULT_PR_TEMPLATE_PATHS,
     GithubBranchRef,
     GithubPR,
     GithubPRHead,
 )
+
+pytestmark = pytest.mark.anyio
+
+
+@pytest.fixture
+def anyio_backend() -> str:
+    return "asyncio"
 
 
 def _github_client(handler) -> GithubClient:
@@ -52,7 +58,7 @@ def _github_client(handler) -> GithubClient:
         ),
     ),
 )
-def test_pr_template_uses_githubs_default_without_selecting_a_named_template(
+async def test_pr_template_uses_githubs_default_without_selecting_a_named_template(
     default_path: str | None, body: str | None, expected: str, suffix_lookup: bool
 ) -> None:
     requests = 0
@@ -86,26 +92,25 @@ def test_pr_template_uses_githubs_default_without_selecting_a_named_template(
             json={"data": {"repository": repository}},
         )
 
-    async def run_test() -> str:
-        async with _github_client(handler) as client:
-            if suffix_lookup:
-                targets, template = await client.get_publication_branches_by_suffix(
-                    branch_prefix="jj-stack/", suffixes=("-abcd",), include_pr_template=True
-                )
-                assert targets == {"jj-stack/feature-abcd": "a" * 40}
-            else:
-                targets, template = await client.get_publication_branches(
-                    branches=("feature",), include_pr_template=True
-                )
-                assert targets == {"feature": "a" * 40}
-            return template
-
-    assert asyncio.run(run_test()) == expected
+    async with _github_client(handler) as client:
+        if suffix_lookup:
+            targets, template = await client.get_publication_branches_by_suffix(
+                branch_prefix="jj-stack/", suffixes=("-abcd",), include_pr_template=True
+            )
+            assert targets == {"jj-stack/feature-abcd": "a" * 40}
+        else:
+            targets, template = await client.get_publication_branches(
+                branches=("feature",), include_pr_template=True
+            )
+            assert targets == {"feature": "a" * 40}
+    assert template == expected
     assert requests == 1
 
 
 @pytest.mark.parametrize("changed", [None, "head", "base", "merge"])
-def test_merge_details_paginate_without_mixing_pr_heads_or_bases(changed: str | None) -> None:
+async def test_merge_details_paginate_without_mixing_pr_heads_or_bases(
+    changed: str | None,
+) -> None:
     pr = GithubPR(
         base=GithubBranchRef(ref="main"),
         head=GithubPRHead(ref="feature", sha="a" * 40),
@@ -204,11 +209,8 @@ def test_merge_details_paginate_without_mixing_pr_heads_or_bases(changed: str | 
             }
         return httpx2.Response(200, json={"data": {"repository": {"pr_1": page}}})
 
-    async def run_test():
-        async with _github_client(handler) as client:
-            return await client.get_pr_merge_details(prs=(pr,))
-
-    details = asyncio.run(run_test())[1]
+    async with _github_client(handler) as client:
+        details = (await client.get_pr_merge_details(prs=(pr,)))[1]
     if changed:
         assert details is None
     else:
@@ -230,7 +232,7 @@ def test_merge_details_paginate_without_mixing_pr_heads_or_bases(changed: str | 
         assert not details.checks[-1].is_required
 
 
-def test_github_client_caps_and_announces_a_long_rate_limit_wait(
+async def test_github_client_caps_and_announces_a_long_rate_limit_wait(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -262,18 +264,16 @@ def test_github_client_caps_and_announces_a_long_rate_limit_wait(
             request=request,
         )
 
-    async def run_test() -> str:
-        async with _github_client(handler) as client:
-            return (await client.get_repo()).full_name
-
     with caplog.at_level(logging.WARNING, logger="jj_stack.github.client"):
-        assert asyncio.run(run_test()) == "octo-org/stacked-prs"
+        async with _github_client(handler) as client:
+            repo = await client.get_repo()
+    assert repo.full_name == "octo-org/stacked-prs"
 
     assert slept == [60.0]
     assert "GitHub rate limit reached" in caplog.text
 
 
-def test_github_client_retries_secondary_rate_limits_without_retry_after() -> None:
+async def test_github_client_retries_secondary_rate_limits_without_retry_after() -> None:
     attempts = 0
 
     def handler(request: httpx2.Request) -> httpx2.Response:
@@ -296,16 +296,13 @@ def test_github_client_retries_secondary_rate_limits_without_retry_after() -> No
             request=request,
         )
 
-    async def run_test() -> str:
-        async with _github_client(handler) as client:
-            repo = await client.get_repo()
-        return repo.default_branch or ""
-
-    assert asyncio.run(run_test()) == "main"
+    async with _github_client(handler) as client:
+        repo = await client.get_repo()
+    assert repo.default_branch == "main"
     assert attempts == 2
 
 
-def test_github_client_does_not_retry_non_rate_limited_errors() -> None:
+async def test_github_client_does_not_retry_non_rate_limited_errors() -> None:
     attempts = 0
 
     def handler(request: httpx2.Request) -> httpx2.Response:
@@ -313,12 +310,9 @@ def test_github_client_does_not_retry_non_rate_limited_errors() -> None:
         attempts += 1
         return httpx2.Response(404, json={"message": "Not Found"}, request=request)
 
-    async def run_test() -> None:
-        async with _github_client(handler) as client:
+    async with _github_client(handler) as client:
+        with pytest.raises(GithubClientError, match="GitHub request failed: 404"):
             await client.get_repo()
-
-    with pytest.raises(GithubClientError, match="GitHub request failed: 404"):
-        asyncio.run(run_test())
 
     assert attempts == 1
 
@@ -330,7 +324,7 @@ def test_github_client_does_not_retry_non_rate_limited_errors() -> None:
         ('{"full_name": null}', "had invalid data"),
     ),
 )
-def test_github_client_rejects_an_unusable_success_response(body: str, reason: str) -> None:
+async def test_github_client_rejects_an_unusable_success_response(body: str, reason: str) -> None:
     def handler(request: httpx2.Request) -> httpx2.Response:
         return httpx2.Response(
             200,
@@ -338,12 +332,9 @@ def test_github_client_rejects_an_unusable_success_response(body: str, reason: s
             request=request,
         )
 
-    async def run_test() -> None:
-        async with _github_client(handler) as client:
+    async with _github_client(handler) as client:
+        with pytest.raises(GithubClientError, match=f"repo lookup response {reason}"):
             await client.get_repo()
-
-    with pytest.raises(GithubClientError, match=f"repo lookup response {reason}"):
-        asyncio.run(run_test())
 
 
 @pytest.mark.parametrize(
@@ -353,7 +344,7 @@ def test_github_client_rejects_an_unusable_success_response(body: str, reason: s
         ("main", "", "new title", {"baseRefName": "main", "body": "", "title": "new title"}),
     ),
 )
-def test_github_client_sends_only_supplied_pr_updates(
+async def test_github_client_sends_only_supplied_pr_updates(
     base: str | None,
     body: str | None,
     title: str | None,
@@ -377,19 +368,16 @@ def test_github_client_sends_only_supplied_pr_updates(
             200, json={"data": {"updatePullRequest": {"pullRequest": pr}}}, request=request
         )
 
-    async def run_test() -> None:
-        async with _github_client(handler) as client:
-            await client.update_pr(
-                pr_id="PR_7",
-                base=base,
-                body=body,
-                title=title,
-            )
-
-    asyncio.run(run_test())
+    async with _github_client(handler) as client:
+        await client.update_pr(
+            pr_id="PR_7",
+            base=base,
+            body=body,
+            title=title,
+        )
 
 
-def test_github_client_distinguishes_dissolved_and_locked_stack() -> None:
+async def test_github_client_distinguishes_dissolved_and_locked_stack() -> None:
     attempts = 0
 
     def handler(request: httpx2.Request) -> httpx2.Response:
@@ -421,18 +409,15 @@ def test_github_client_distinguishes_dissolved_and_locked_stack() -> None:
             request=request,
         )
 
-    async def run_test() -> tuple[object, tuple[int, ...]]:
-        async with _github_client(handler) as client:
-            dissolved = await client.unstack(stack_number=3)
-            remaining = await client.unstack(stack_number=3)
-        if remaining is None:
-            raise AssertionError("The second unstack should return its locked member.")
-        return dissolved, remaining.pr_numbers
-
-    assert asyncio.run(run_test()) == (None, (8, 9))
+    async with _github_client(handler) as client:
+        dissolved = await client.unstack(stack_number=3)
+        remaining = await client.unstack(stack_number=3)
+    assert dissolved is None
+    assert remaining is not None
+    assert remaining.pr_numbers == (8, 9)
 
 
-def test_github_client_paginates_stack_list() -> None:
+async def test_github_client_paginates_stack_list() -> None:
     def _stack(number: int, *pr_numbers: int) -> dict[str, object]:
         return {
             "number": number,
@@ -463,14 +448,12 @@ def test_github_client_paginates_stack_list() -> None:
             request=request,
         )
 
-    async def run_test() -> tuple[int, ...]:
-        async with _github_client(handler) as client:
-            return tuple(stack.number for stack in await client.list_stacks())
-
-    assert asyncio.run(run_test()) == (1, 2)
+    async with _github_client(handler) as client:
+        stacks = await client.list_stacks()
+    assert tuple(stack.number for stack in stacks) == (1, 2)
 
 
-def test_github_client_fails_the_whole_stack_listing_on_an_unexpected_payload() -> None:
+async def test_github_client_fails_the_whole_stack_listing_on_an_unexpected_payload() -> None:
     def handler(request: httpx2.Request) -> httpx2.Response:
         return httpx2.Response(
             200,
@@ -478,15 +461,12 @@ def test_github_client_fails_the_whole_stack_listing_on_an_unexpected_payload() 
             request=request,
         )
 
-    async def run_test() -> None:
-        async with _github_client(handler) as client:
+    async with _github_client(handler) as client:
+        with pytest.raises(GithubClientError, match="stack list response had invalid data"):
             await client.list_stacks()
 
-    with pytest.raises(GithubClientError, match="stack list response had invalid data"):
-        asyncio.run(run_test())
 
-
-def test_github_client_batches_pr_lookup_by_number_with_graphql() -> None:
+async def test_github_client_batches_pr_lookup_by_number_with_graphql() -> None:
     queries: list[str] = []
 
     def handler(request: httpx2.Request) -> httpx2.Response:
@@ -568,38 +548,25 @@ def test_github_client_batches_pr_lookup_by_number_with_graphql() -> None:
             request=request,
         )
 
-    async def run_test() -> tuple[str, str, str | None, bool, str | None, bool]:
-        async with _github_client(handler) as client:
-            prs = await client.get_prs_by_numbers(
-                pr_numbers=(7, 9, 11, *range(100, 124)),
-                merge_progress=True,
-            )
-        pr_7 = prs[7]
-        pr_9 = prs[9]
-        if pr_7 is None or pr_9 is None:
-            raise AssertionError("GraphQL lookup should return both pull requests.")
-        queue = pr_7.merge_queue_entry
-        assert queue is not None and queue.checks is not None
-        assert (queue.position, queue.total, queue.estimated_seconds) == (3, 8, 120)
-        assert (queue.checks.total, queue.checks.remaining, queue.checks.failed) == (150, 42, 3)
-        assert (pr_7.queue_removal_reason, pr_7.queue_test_commit) == ("failed_checks", "tested")
-        return (
-            pr_7.head.ref,
-            pr_9.state,
-            pr_7.head.label,
-            pr_7.is_queued,
-            pr_7.check_rollup_status,
-            prs[11] is None,
+    async with _github_client(handler) as client:
+        prs = await client.get_prs_by_numbers(
+            pr_numbers=(7, 9, 11, *range(100, 124)),
+            merge_progress=True,
         )
-
-    assert asyncio.run(run_test()) == (
-        "jj-stack/seven",
-        "merged",
-        "octo-org:jj-stack/seven",
-        True,
-        "passed",
-        True,
-    )
+    pr_7 = prs[7]
+    pr_9 = prs[9]
+    assert pr_7 is not None and pr_9 is not None
+    assert pr_7.head.ref == "jj-stack/seven"
+    assert pr_7.head.label == "octo-org:jj-stack/seven"
+    assert pr_7.is_queued
+    assert pr_7.check_rollup_status == "passed"
+    assert pr_9.state == "merged"
+    assert prs[11] is None
+    queue = pr_7.merge_queue_entry
+    assert queue is not None and queue.checks is not None
+    assert (queue.position, queue.total, queue.estimated_seconds) == (3, 8, 120)
+    assert (queue.checks.total, queue.checks.remaining, queue.checks.failed) == (150, 42, 3)
+    assert (pr_7.queue_removal_reason, pr_7.queue_test_commit) == ("failed_checks", "tested")
     first_chunk = next(query for query in queries if "pr_7: pullRequest(number: 7)" in query)
     assert "pr_9: pullRequest(number: 9)" in first_chunk
     assert "pr_11: pullRequest(number: 11)" in first_chunk
@@ -613,7 +580,7 @@ def test_github_client_batches_pr_lookup_by_number_with_graphql() -> None:
     assert len(queries) > 1
 
 
-def test_github_client_observes_exact_and_suffix_matched_branch_targets() -> None:
+async def test_github_client_observes_exact_and_suffix_matched_branch_targets() -> None:
     suffix_queries: list[str] = []
 
     def handler(request: httpx2.Request) -> httpx2.Response:
@@ -677,26 +644,21 @@ def test_github_client_observes_exact_and_suffix_matched_branch_targets() -> Non
             request=request,
         )
 
-    async def run_test() -> tuple[dict[str, CommitId], dict[str, CommitId]]:
-        async with _github_client(handler) as client:
-            exact = await client.get_branch_targets(
-                branches=("jj-stack/current", "jj-stack/missing"),
-            )
-            recovered, _ = await client.get_publication_branches_by_suffix(
-                branch_prefix="jj-stack/",
-                suffixes=("-aaaaaaaa",),
-                include_pr_template=False,
-            )
-        return exact, recovered
-
-    assert asyncio.run(run_test()) == (
-        {"jj-stack/current": "current-target"},
-        {"jj-stack/old-slug-aaaaaaaa": "old-target"},
-    )
+    async with _github_client(handler) as client:
+        exact = await client.get_branch_targets(
+            branches=("jj-stack/current", "jj-stack/missing"),
+        )
+        recovered, _ = await client.get_publication_branches_by_suffix(
+            branch_prefix="jj-stack/",
+            suffixes=("-aaaaaaaa",),
+            include_pr_template=False,
+        )
+    assert exact == {"jj-stack/current": "current-target"}
+    assert recovered == {"jj-stack/old-slug-aaaaaaaa": "old-target"}
     assert len(suffix_queries) == 2
 
 
-def test_github_client_detects_merge_queue_branch_rule() -> None:
+async def test_github_client_detects_merge_queue_branch_rule() -> None:
     def handler(request: httpx2.Request) -> httpx2.Response:
         payload = json.loads(request.content.decode("utf-8"))
         assert payload["variables"] == {
@@ -718,11 +680,8 @@ def test_github_client_detects_merge_queue_branch_rule() -> None:
             request=request,
         )
 
-    async def run_test() -> bool:
-        async with _github_client(handler) as client:
-            return await client.base_branch_uses_merge_queue(branch="main")
-
-    assert asyncio.run(run_test())
+    async with _github_client(handler) as client:
+        assert await client.base_branch_uses_merge_queue(branch="main")
 
 
 @pytest.mark.parametrize(
@@ -750,7 +709,7 @@ def test_github_client_detects_merge_queue_branch_rule() -> None:
         ),
     ),
 )
-def test_github_client_fails_closed_on_graphql_errors_that_are_not_a_missing_alias(
+async def test_github_client_fails_closed_on_graphql_errors_that_are_not_a_missing_alias(
     error_entry: dict[str, object],
     expected_detail: str,
 ) -> None:
@@ -761,12 +720,9 @@ def test_github_client_fails_closed_on_graphql_errors_that_are_not_a_missing_ali
             request=request,
         )
 
-    async def run_test() -> None:
-        async with _github_client(handler) as client:
+    async with _github_client(handler) as client:
+        with pytest.raises(GithubClientError) as raised:
             await client.get_prs_by_numbers(pr_numbers=(7,))
-
-    with pytest.raises(GithubClientError) as raised:
-        asyncio.run(run_test())
 
     assert expected_detail in str(raised.value)
     # `is_repo_not_found` keys on NOT_FOUND at the repository path, so only the first row
@@ -774,7 +730,7 @@ def test_github_client_fails_closed_on_graphql_errors_that_are_not_a_missing_ali
     assert raised.value.is_repo_not_found() == (error_entry["type"] == "NOT_FOUND")
 
 
-def test_github_client_rejects_graphql_payload_missing_repo_data() -> None:
+async def test_github_client_rejects_graphql_payload_missing_repo_data() -> None:
     def handler(request: httpx2.Request) -> httpx2.Response:
         assert request.url.path == "/graphql"
         return httpx2.Response(
@@ -783,17 +739,14 @@ def test_github_client_rejects_graphql_payload_missing_repo_data() -> None:
             request=request,
         )
 
-    async def run_test() -> None:
-        async with _github_client(handler) as client:
+    async with _github_client(handler) as client:
+        with pytest.raises(GithubClientError, match="invalid repo data"):
             await client.get_prs_by_numbers(
                 pr_numbers=(7,),
             )
 
-    with pytest.raises(GithubClientError, match="invalid repo data"):
-        asyncio.run(run_test())
 
-
-def test_github_client_rejects_incomplete_pr_connection() -> None:
+async def test_github_client_rejects_incomplete_pr_connection() -> None:
     def handler(request: httpx2.Request) -> httpx2.Response:
         assert request.url.path == "/graphql"
         return httpx2.Response(
@@ -802,17 +755,14 @@ def test_github_client_rejects_incomplete_pr_connection() -> None:
             request=request,
         )
 
-    async def run_test() -> None:
-        async with _github_client(handler) as client:
+    async with _github_client(handler) as client:
+        with pytest.raises(GithubClientError, match="invalid repo data: base_0 Field required"):
             await client.get_prs_by_base_refs(
                 base_refs=("jj-stack/seven",),
             )
 
-    with pytest.raises(GithubClientError, match="invalid repo data: base_0 Field required"):
-        asyncio.run(run_test())
 
-
-def test_github_client_batches_open_pr_lookup_by_head_ref_with_graphql() -> None:
+async def test_github_client_batches_open_pr_lookup_by_head_ref_with_graphql() -> None:
     def handler(request: httpx2.Request) -> httpx2.Response:
         assert request.url.path == "/graphql"
         payload = json.loads(request.content.decode("utf-8"))
@@ -872,29 +822,19 @@ def test_github_client_batches_open_pr_lookup_by_head_ref_with_graphql() -> None
             request=request,
         )
 
-    async def run_test() -> tuple[str, str, str | None, str | None]:
-        async with _github_client(handler) as client:
-            prs = await client.get_open_prs_by_head_refs(
-                head_refs=("jj-stack/seven", "jj-stack/nine"),
-            )
-        pr_7 = prs["jj-stack/seven"][0]
-        pr_9 = prs["jj-stack/nine"][0]
-        return (
-            pr_7.head.ref,
-            pr_9.state,
-            pr_7.head.label,
-            pr_7.review_decision,
+    async with _github_client(handler) as client:
+        prs = await client.get_open_prs_by_head_refs(
+            head_refs=("jj-stack/seven", "jj-stack/nine"),
         )
+    pr_7 = prs["jj-stack/seven"][0]
+    pr_9 = prs["jj-stack/nine"][0]
+    assert pr_7.head.ref == "jj-stack/seven"
+    assert pr_7.head.label == "octo-org:jj-stack/seven"
+    assert pr_7.review_decision == "approved"
+    assert pr_9.state == "open"
 
-    assert asyncio.run(run_test()) == (
-        "jj-stack/seven",
-        "open",
-        "octo-org:jj-stack/seven",
-        "approved",
-    )
 
-
-def test_github_client_paginates_comments_and_skips_unavailable_revisions() -> None:
+async def test_github_client_paginates_comments_and_skips_unavailable_revisions() -> None:
     def handler(request: httpx2.Request) -> httpx2.Response:
         assert request.url.path == "/graphql"
         payload = json.loads(request.content.decode("utf-8"))
@@ -950,38 +890,27 @@ def test_github_client_paginates_comments_and_skips_unavailable_revisions() -> N
             request=request,
         )
 
-    async def run_test() -> tuple[int | None, list[tuple[int, str, str, bool]]]:
-        async with _github_client(handler) as client:
-            comments, revisions = await client.find_issue_comments_and_revisions(
-                body_markers=("<!-- jj-stack-overview -->",),
-                pr_numbers=(7,),
-                revision_limit=7,
-            )
-        comment = comments["<!-- jj-stack-overview -->"][7]
-        return (
-            comment.id if comment is not None else None,
-            [
-                (
-                    revision.version,
-                    revision.before_commit_id,
-                    revision.commit_id,
-                    revision.is_current,
-                )
-                for revision in revisions[7]
-            ],
+    async with _github_client(handler) as client:
+        comments, revisions = await client.find_issue_comments_and_revisions(
+            body_markers=("<!-- jj-stack-overview -->",),
+            pr_numbers=(7,),
+            revision_limit=7,
         )
-
-    assert asyncio.run(run_test()) == (
-        71,
-        [
-            (2, "11111111", "22222222", False),
-            (5, "44444444", "55555555", True),
-        ],
-    )
+    comment = comments["<!-- jj-stack-overview -->"][7]
+    assert comment is not None and comment.id == 71
+    assert [
+        (revision.version, revision.before_commit_id, revision.commit_id, revision.is_current)
+        for revision in revisions[7]
+    ] == [
+        (2, "11111111", "22222222", False),
+        (5, "44444444", "55555555", True),
+    ]
 
 
 @pytest.mark.parametrize("truncated", [False, True])
-def test_github_client_filters_batched_head_lookup_results_to_repo_owner(truncated: bool) -> None:
+async def test_github_client_filters_batched_head_lookup_results_to_repo_owner(
+    truncated: bool,
+) -> None:
     def _node(number: int, owner: str) -> dict[str, object]:
         return {
             "baseRefName": "main",
@@ -1018,18 +947,14 @@ def test_github_client_filters_batched_head_lookup_results_to_repo_owner(truncat
             request=request,
         )
 
-    async def run_test() -> list[int]:
-        async with _github_client(handler) as client:
-            prs = await client.get_open_prs_by_head_refs(
-                head_refs=("jj-stack/seven",),
-            )
-        return [pr.number for pr in prs["jj-stack/seven"]]
-
-    if truncated:
-        with pytest.raises(GithubClientError, match="incomplete list"):
-            asyncio.run(run_test())
-    else:
-        assert asyncio.run(run_test()) == [7]
+    async with _github_client(handler) as client:
+        lookup = client.get_open_prs_by_head_refs(head_refs=("jj-stack/seven",))
+        if truncated:
+            with pytest.raises(GithubClientError, match="incomplete list"):
+                await lookup
+        else:
+            prs = await lookup
+            assert [pr.number for pr in prs["jj-stack/seven"]] == [7]
 
 
 @pytest.mark.parametrize(
@@ -1056,7 +981,7 @@ def test_github_client_filters_batched_head_lookup_results_to_repo_owner(truncat
         ),
     ),
 )
-def test_github_client_quotes_githubs_own_explanation_for_a_refusal(
+async def test_github_client_quotes_githubs_own_explanation_for_a_refusal(
     body: dict[str, object] | str,
     expected_reason: str,
 ) -> None:
@@ -1065,12 +990,9 @@ def test_github_client_quotes_githubs_own_explanation_for_a_refusal(
             return httpx2.Response(422, request=request, text=body)
         return httpx2.Response(422, request=request, json=body)
 
-    async def run_test() -> None:
-        async with _github_client(handler) as client:
+    async with _github_client(handler) as client:
+        with pytest.raises(GithubClientError) as raised:
             await client.add_labels(issue_number=1, labels=["x"])
-
-    with pytest.raises(GithubClientError) as raised:
-        asyncio.run(run_test())
 
     assert raised.value.user_facing_reason() == expected_reason
 
@@ -1099,7 +1021,7 @@ def test_user_facing_reason_reports_auth_failure_for_401() -> None:
         ),
     ),
 )
-def test_github_client_reports_an_exhausted_rate_limit_as_a_rate_limit(
+async def test_github_client_reports_an_exhausted_rate_limit_as_a_rate_limit(
     monkeypatch: pytest.MonkeyPatch,
     headers: dict[str, str],
     expected_reason: str,
@@ -1123,17 +1045,14 @@ def test_github_client_reports_an_exhausted_rate_limit_as_a_rate_limit(
             request=request,
         )
 
-    async def run_test() -> None:
-        async with _github_client(handler) as client:
+    async with _github_client(handler) as client:
+        with pytest.raises(GithubClientError) as raised:
             await client.get_repo()
-
-    with pytest.raises(GithubClientError) as raised:
-        asyncio.run(run_test())
 
     assert raised.value.user_facing_reason() == expected_reason
 
 
-def test_github_client_reports_a_permissions_403_as_access_denied() -> None:
+async def test_github_client_reports_a_permissions_403_as_access_denied() -> None:
     attempts = 0
 
     def handler(request: httpx2.Request) -> httpx2.Response:
@@ -1152,12 +1071,9 @@ def test_github_client_reports_a_permissions_403_as_access_denied() -> None:
             request=request,
         )
 
-    async def run_test() -> None:
-        async with _github_client(handler) as client:
+    async with _github_client(handler) as client:
+        with pytest.raises(GithubClientError) as raised:
             await client.get_repo()
-
-    with pytest.raises(GithubClientError) as raised:
-        asyncio.run(run_test())
 
     assert (
         raised.value.user_facing_reason()
@@ -1167,7 +1083,7 @@ def test_github_client_reports_a_permissions_403_as_access_denied() -> None:
     assert attempts == 1
 
 
-def _delete_overview_comment(status: int) -> bool:
+async def _delete_overview_comment(status: int) -> bool:
     def handler(request: httpx2.Request) -> httpx2.Response:
         assert (request.method, request.url.path) == (
             "DELETE",
@@ -1175,17 +1091,14 @@ def _delete_overview_comment(status: int) -> bool:
         )
         return httpx2.Response(status, json={"message": "refused"}, request=request)
 
-    async def run() -> bool:
-        async with _github_client(handler) as client:
-            return await delete_stack_overview_comment(comment_id=17, github_client=client)
-
-    return asyncio.run(run())
+    async with _github_client(handler) as client:
+        return await delete_stack_overview_comment(comment_id=17, github_client=client)
 
 
-def test_overview_comment_deletion_accepts_a_missing_comment_and_fails_otherwise() -> None:
+async def test_overview_comment_deletion_accepts_a_missing_comment_and_fails_otherwise() -> None:
     """A comment removed out of band after planning is done; other refusals stop the caller."""
 
-    assert _delete_overview_comment(204) is True
-    assert _delete_overview_comment(404) is False
+    assert await _delete_overview_comment(204) is True
+    assert await _delete_overview_comment(404) is False
     with pytest.raises(CliError, match="Could not delete stack overview comment #17"):
-        _delete_overview_comment(403)
+        await _delete_overview_comment(403)

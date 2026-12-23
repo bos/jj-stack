@@ -40,6 +40,7 @@ jj-stack = "jj_stack.cli:main"
 
 [dependency-groups]
 dev = [
+  "anyio>=4,<5",
   "fastapi>=0.140.0,<0.169",
   "hypothesis>=6.167.1,<7",
   "jsonschema>=4.25.1,<5",

@@ -295,6 +295,7 @@ dependencies = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "anyio" },
     { name = "fastapi" },
     { name = "hypothesis" },
     { name = "jsonschema" },
@@ -321,6 +322,7 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "anyio", specifier = ">=4,<5" },
     { name = "fastapi", specifier = ">=0.140.0,<0.169" },
     { name = "hypothesis", specifier = ">=6.167.1,<7" },
     { name = "jsonschema", specifier = ">=4.25.1,<5" },
