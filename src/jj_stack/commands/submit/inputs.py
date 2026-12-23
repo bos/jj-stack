@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 
 import jj_stack.ui as ui
 from jj_stack.bootstrap import CommandContext
@@ -20,9 +21,15 @@ from jj_stack.stack.selected import (
     select_stack_path,
 )
 
-from .descriptions import resolve_generated_descriptions
+from .descriptions import preserve_external_pr_text, resolve_generated_descriptions
 from .github_stack import GithubStackPRSnapshot, github_stack_pr_snapshot
-from .models import ExplicitBase, PublicationInputs, SubmitOptions, SubmitSelection
+from .models import (
+    ExplicitBase,
+    GeneratedDescription,
+    PreparedSubmitChange,
+    SubmitOptions,
+    SubmitSelection,
+)
 
 
 def select_submit_inputs(
@@ -89,21 +96,36 @@ def select_submit_inputs(
     )
 
 
-def prepare_publication_inputs(
+@dataclass(frozen=True, slots=True)
+class DescriptionSources:
+    """Text and local history used to distinguish GitHub edits from generated PR text."""
+
+    template: str
+    generated: dict[ChangeId, GeneratedDescription]
+    stack_description: GeneratedDescription | None
+    recorded: dict[ChangeId, frozenset[str]]
+
+    def for_changes(
+        self, changes: tuple[PreparedSubmitChange, ...]
+    ) -> dict[ChangeId, GeneratedDescription]:
+        return preserve_external_pr_text(
+            descriptions=self.generated,
+            prs={item.change.change_id: item.pr for item in changes},
+            submitted_descriptions=self.recorded,
+            template=self.template,
+        )
+
+
+def prepare_descriptions(
     *,
-    context: CommandContext,
+    client: JjClient,
     template: str,
     stack: LocalStack,
     state: TrackingState,
-    is_maximal_path: bool,
     descriptions: Sequence[str] = (),
     describe_with: str | None = None,
-) -> PublicationInputs:
-    client = context.jj_client
-    (
-        generated_pr_descriptions,
-        generated_stack_description,
-    ) = resolve_generated_descriptions(
+) -> DescriptionSources:
+    generated, overview = resolve_generated_descriptions(
         descriptions=descriptions,
         describe_with=describe_with,
         jj_client=client,
@@ -127,16 +149,7 @@ def prepare_publication_inputs(
         for change_id, commit_id in submitted.items()
         if commit_id in held
     }
-    return PublicationInputs(
-        client=client,
-        generated_pr_descriptions=generated_pr_descriptions,
-        generated_stack_description=generated_stack_description,
-        is_maximal_path=is_maximal_path,
-        pr_template=template,
-        stack=stack,
-        state=state,
-        submitted_descriptions=submitted_descriptions,
-    )
+    return DescriptionSources(template, generated, overview, submitted_descriptions)
 
 
 def preflight_publication_stack(client: JjClient, stack: LocalStack) -> None:

@@ -28,7 +28,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable, Mapping
 from contextlib import ExitStack
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 
@@ -45,7 +45,7 @@ from jj_stack.github.resolution import GithubTarget, require_github_repo, select
 from jj_stack.identifiers import ChangeId, CommitId, short_change_id
 from jj_stack.jj.client import JjClient
 from jj_stack.models.git import GitRemote
-from jj_stack.models.github import GithubPR, GithubStack
+from jj_stack.models.github import GithubPR
 from jj_stack.models.stack import LocalCommit
 from jj_stack.models.tracking import TrackedPR
 from jj_stack.pr_branch_namespace import current_pr_branch_namespace, pr_branch_matches_change
@@ -63,13 +63,12 @@ from jj_stack.stack.trunk import observe_trunk_branch
 from jj_stack.state.operation_lock import operation_lock
 
 from .changes import prepare_submit_changes, require_published_base
-from .descriptions import preserve_external_pr_text, read_pr_template
+from .descriptions import read_pr_template
 from .editor import edit_pr_document, parse_edited_pr_document, resume_edit_hint
-from .inputs import prepare_publication_inputs, select_submit_inputs, sign_selected_stack
+from .inputs import prepare_descriptions, select_submit_inputs, sign_selected_stack
 from .models import (
     ExplicitBase,
     GeneratedDescription,
-    PreparedSubmitChange,
     PRMetadataAction,
     PublicationInputs,
     SubmitDraftMode,
@@ -78,7 +77,7 @@ from .models import (
 from .prs import (
     load_re_request_reviewers,
 )
-from .publication import plan_pr_updates, publish_prepared
+from .publication import publish_prepared
 from .render import print_selected_line, print_submit_rows
 
 _BRANCH_LOOKUP_MESSAGE = "Could not inspect PR branches on GitHub."
@@ -232,24 +231,6 @@ def _submit_remote_branch_queries(
     return exact_branches, recovery_suffixes
 
 
-@dataclass(frozen=True, slots=True)
-class _SubmitObservation:
-    """Local stack, tracking, and GitHub state observed before planning pull request updates."""
-
-    bottom_base_branch: str
-    drafts: dict[ChangeId, bool]
-    generated_descriptions: dict[ChangeId, GeneratedDescription]
-    observed_stacks: tuple[GithubStack, ...]
-    prepared_changes: tuple[PreparedSubmitChange, ...]
-    prepared_inputs: PublicationInputs
-    known_targets: dict[str, CommitId]
-    trunk: ObservedTrunk
-
-    @property
-    def changes(self) -> tuple[LocalCommit, ...]:
-        return self.prepared_inputs.stack.changes
-
-
 async def run_submit_async(
     *,
     context: CommandContext,
@@ -260,7 +241,7 @@ async def run_submit_async(
     remote = select_submit_remote(context.jj_client.list_git_remotes())
     target = GithubTarget(remote=remote, repo=require_github_repo(remote))
     generated_edit_path: Path | None = None
-    settle_pr_text: Callable[[_SubmitObservation], _SubmitObservation] | None = None
+    settle_pr_text: Callable[[PublicationInputs], PublicationInputs] | None = None
     async with context.open_github_client(repo=target.repo) as github_client:
         run = GithubRun(
             context=context, dry_run=options.dry_run, github=github_client, target=target
@@ -275,10 +256,10 @@ async def run_submit_async(
             print_selected = False
             if options.edit:
                 document_path = edit_pr_document(
-                    descriptions=observed.generated_descriptions,
+                    descriptions=observed.descriptions,
                     drafts=observed.drafts,
                     jj_client=context.jj_client,
-                    changes=observed.changes,
+                    changes=observed.stack.changes,
                     document_path=options.edit if isinstance(options.edit, Path) else None,
                 )
                 if not isinstance(options.edit, Path):
@@ -289,7 +270,9 @@ async def run_submit_async(
                     )
                 settle_pr_text = partial(_apply_edited_document, document_path)
             else:
-                settle_pr_text = partial(_apply_helper_text, observed.prepared_inputs)
+                settle_pr_text = partial(
+                    _apply_helper_text, observed.descriptions, observed.stack_description
+                )
                 options = replace(options, describe_with=None)
         retry_hint: ui.Message = (
             resume_edit_hint(generated_edit_path)
@@ -335,40 +318,31 @@ async def run_submit_async(
             pass
 
 
-def _apply_edited_document(
-    document_path: Path, observed: _SubmitObservation
-) -> _SubmitObservation:
+def _apply_edited_document(document_path: Path, observed: PublicationInputs) -> PublicationInputs:
     """Take titles, bodies, and draft choices from the edited document."""
 
-    descriptions, drafts = parse_edited_pr_document(document_path, changes=observed.changes)
-    return replace(observed, drafts=drafts, generated_descriptions=descriptions)
+    descriptions, drafts = parse_edited_pr_document(document_path, changes=observed.stack.changes)
+    return replace(observed, drafts=drafts, descriptions=descriptions)
 
 
 def _apply_helper_text(
-    generated: PublicationInputs, observed: _SubmitObservation
-) -> _SubmitObservation:
-    """Take the describe helper's text, which must describe the selected changes."""
+    descriptions: dict[ChangeId, GeneratedDescription],
+    stack_description: GeneratedDescription | None,
+    observed: PublicationInputs,
+) -> PublicationInputs:
+    """Take only the helper's text across the unlocked interval."""
 
-    described = set(generated.generated_pr_descriptions)
-    if described != {change.change_id for change in observed.changes}:
+    if descriptions.keys() != {change.change_id for change in observed.stack.changes}:
         raise CliError(
             "The selected stack changed while the describe helper ran.",
             hint=t"Retry the same {ui.cmd('jj-stack submit')} command.",
         )
-    return replace(
-        observed,
-        generated_descriptions=generated.generated_pr_descriptions,
-        prepared_inputs=replace(
-            observed.prepared_inputs,
-            generated_pr_descriptions=generated.generated_pr_descriptions,
-            generated_stack_description=generated.generated_stack_description,
-        ),
-    )
+    return replace(observed, descriptions=descriptions, stack_description=stack_description)
 
 
 async def _observe_submit(
     run: GithubRun, *, options: SubmitOptions, print_selected: bool, sign: bool = False
-) -> _SubmitObservation | None:
+) -> PublicationInputs | None:
     """Observe the selected stack and its GitHub state; None when nothing is selected."""
 
     context, github_client, remote = run.context, run.github, run.target.remote
@@ -551,12 +525,11 @@ async def _observe_submit(
             remote=remote,
             trunk_commit_id=stack.trunk.commit_id,
         )
-    prepared_inputs = prepare_publication_inputs(
-        context=context,
+    sources = prepare_descriptions(
+        client=client,
         template=github_template if local_template is None else local_template,
         stack=stack,
         state=state,
-        is_maximal_path=selection.is_maximal_path,
         descriptions=options.descriptions,
         describe_with=options.describe_with,
     )
@@ -615,19 +588,16 @@ async def _observe_submit(
         )
         for prepared in prepared_changes
     }
-    generated_descriptions = preserve_external_pr_text(
-        descriptions=prepared_inputs.generated_pr_descriptions,
-        prs={prepared.change.change_id: prepared.pr for prepared in prepared_changes},
-        submitted_descriptions=prepared_inputs.submitted_descriptions,
-        template=prepared_inputs.pr_template,
-    )
-    return _SubmitObservation(
+    return PublicationInputs(
+        stack=stack,
+        state=state,
+        is_maximal_path=selection.is_maximal_path,
         bottom_base_branch=bottom_base_branch,
         drafts=drafts,
-        generated_descriptions=generated_descriptions,
+        descriptions=sources.for_changes(prepared_changes),
+        stack_description=sources.stack_description,
         observed_stacks=observed_stacks,
         prepared_changes=prepared_changes,
-        prepared_inputs=prepared_inputs,
         known_targets=trunk_targets | remote_targets,
         trunk=ObservedTrunk(github_repo=github_repo_state, branch=trunk_branch),
     )
@@ -636,7 +606,7 @@ async def _observe_submit(
 async def _publish_observed(
     run: GithubRun,
     *,
-    observed: _SubmitObservation,
+    observed: PublicationInputs,
     options: SubmitOptions,
     retry_hint: ui.Message,
 ) -> None:
@@ -649,21 +619,11 @@ async def _publish_observed(
         if options.re_request
         else {}
     )
-    pr_plans = plan_pr_updates(
-        bottom_base_branch=observed.bottom_base_branch,
-        drafts=observed.drafts,
-        generated_descriptions=observed.generated_descriptions,
-        metadata=_pr_metadata(context=run.context, options=options),
-        explicit_metadata=bool(options.labels or options.reviewers or options.team_reviewers),
-        prepared_changes=prepared_changes,
-        prior_reviewers=re_request_reviewers,
-    )
     await publish_prepared(
         run,
-        prepared_inputs=observed.prepared_inputs,
-        pr_plans=pr_plans,
-        known_targets=observed.known_targets,
+        observed,
+        metadata=_pr_metadata(context=run.context, options=options),
+        explicit_metadata=bool(options.labels or options.reviewers or options.team_reviewers),
+        prior_reviewers=re_request_reviewers,
         retry_hint=retry_hint,
-        observed_stacks=observed.observed_stacks,
-        trunk=observed.trunk,
     )

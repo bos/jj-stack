@@ -5,14 +5,18 @@ from __future__ import annotations
 import jj_stack.console as console
 import jj_stack.ui as ui
 from jj_stack.commands.github_run import GithubRun, ObservedTrunk
-from jj_stack.commands.submit.descriptions import preserve_external_pr_text, read_pr_template
+from jj_stack.commands.submit.descriptions import read_pr_template
 from jj_stack.commands.submit.inputs import (
     preflight_publication_stack,
-    prepare_publication_inputs,
+    prepare_descriptions,
     sign_unsubmitted_commits,
 )
-from jj_stack.commands.submit.models import PreparedSubmitChange, PRMetadataAction
-from jj_stack.commands.submit.publication import plan_pr_updates, publish_prepared
+from jj_stack.commands.submit.models import (
+    PreparedSubmitChange,
+    PRMetadataAction,
+    PublicationInputs,
+)
+from jj_stack.commands.submit.publication import publish_prepared
 from jj_stack.errors import CliError, ConflictedStackError
 from jj_stack.github.error_messages import read_or_stop
 from jj_stack.identifiers import ChangeId, short_change_id
@@ -60,12 +64,11 @@ async def refresh_selected_prs(
                     run.github.get_pr_template(),
                     message="Could not load the pull request template.",
                 )
-        inputs = prepare_publication_inputs(
-            context=context,
+        sources = prepare_descriptions(
+            client=context.jj_client,
             template=template,
             stack=path.stack,
             state=state,
-            is_maximal_path=path.is_maximal,
         )
     except ConflictedStackError as error:
         raise ConflictedStackError(
@@ -89,23 +92,18 @@ async def refresh_selected_prs(
         )
         drafts[change_id] = pr.is_draft
     changes = tuple(prepared)
-    descriptions = preserve_external_pr_text(
-        descriptions=inputs.generated_pr_descriptions,
-        prs=plan.remaining_prs,
-        submitted_descriptions=inputs.submitted_descriptions,
-        template=inputs.pr_template,
-    )
-    plans = plan_pr_updates(
+    inputs = PublicationInputs(
+        stack=path.stack,
+        state=state,
+        is_maximal_path=path.is_maximal,
+        trunk=trunk,
+        observed_stacks=github_stacks,
+        known_targets={trunk.branch: path.stack.trunk.commit_id},
         bottom_base_branch=trunk.branch,
-        drafts=drafts,
-        generated_descriptions=descriptions,
-        metadata=PRMetadataAction(
-            context.config.labels,
-            context.config.reviewers,
-            context.config.team_reviewers,
-        ),
         prepared_changes=changes,
-        prior_reviewers={},
+        drafts=drafts,
+        descriptions=sources.for_changes(changes),
+        stack_description=sources.stack_description,
     )
     head = short_change_id(selected_ids[-1])
     cleanup_commands = tuple(
@@ -123,12 +121,14 @@ async def refresh_selected_prs(
         )
     await publish_prepared(
         run,
-        prepared_inputs=inputs,
-        pr_plans=plans,
+        inputs,
+        metadata=PRMetadataAction(
+            context.config.labels,
+            context.config.reviewers,
+            context.config.team_reviewers,
+        ),
+        prior_reviewers={},
         retry_hint=(retry_hint, "."),
-        observed_stacks=github_stacks,
-        trunk=trunk,
-        known_targets={trunk.branch: path.stack.trunk.commit_id},
     )
 
 

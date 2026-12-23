@@ -7,9 +7,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, NamedTuple
 
+from jj_stack.commands.github_run import ObservedTrunk
 from jj_stack.identifiers import ChangeId, CommitId
-from jj_stack.jj.client import JjClient
-from jj_stack.models.github import GithubPR
+from jj_stack.models.github import GithubPR, GithubStack
 from jj_stack.models.stack import LocalCommit, LocalStack
 from jj_stack.models.tracking import TrackedPR, TrackingState
 
@@ -149,12 +149,14 @@ class SubmitSelection:
 class PublicationInputs:
     """Publication inputs prepared before GitHub mutations begin."""
 
-    client: JjClient
-    generated_pr_descriptions: dict[ChangeId, GeneratedDescription]
-    generated_stack_description: GeneratedDescription | None
-    is_maximal_path: bool
-    pr_template: str
     stack: LocalStack
+    is_maximal_path: bool
     state: TrackingState
-    # Every recorded description of each change whose submitted commit this repo holds.
-    submitted_descriptions: dict[ChangeId, frozenset[str]]
+    trunk: ObservedTrunk
+    observed_stacks: tuple[GithubStack, ...]
+    known_targets: dict[str, CommitId]
+    bottom_base_branch: str
+    prepared_changes: tuple[PreparedSubmitChange, ...]
+    drafts: dict[ChangeId, bool]
+    descriptions: dict[ChangeId, GeneratedDescription]
+    stack_description: GeneratedDescription | None

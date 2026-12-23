@@ -7,14 +7,12 @@ from dataclasses import replace
 
 import jj_stack.console as console
 import jj_stack.ui as ui
-from jj_stack.commands.github_run import GithubRun, ObservedTrunk
+from jj_stack.commands.github_run import GithubRun
 from jj_stack.errors import CliError, error_message
 from jj_stack.formatting import format_pr_label
 from jj_stack.github.client import GithubClientError
 from jj_stack.github.overview_comments import STACK_OVERVIEW_COMMENT_MARKER
-from jj_stack.identifiers import ChangeId, CommitId
 from jj_stack.jj.client import PRRefUpdate
-from jj_stack.models.github import GithubStack
 from jj_stack.stack.github_stack_safety import dissolve_github_stack
 
 from .auto_close import predict_prs_auto_closed_by_push, retarget_pr_bases_before_branch_push
@@ -25,8 +23,6 @@ from .github_stack import (
 )
 from .inputs import confirm_orphaned_pr_snapshots
 from .models import (
-    GeneratedDescription,
-    PreparedSubmitChange,
     PRMetadataAction,
     PRSyncPlan,
     PublicationInputs,
@@ -41,28 +37,22 @@ from .revision_comments import (
 )
 
 
-def plan_pr_updates(
+def _plan_pr_updates(
+    inputs: PublicationInputs,
     *,
-    bottom_base_branch: str,
-    drafts: dict[ChangeId, bool],
-    generated_descriptions: dict[ChangeId, GeneratedDescription],
     metadata: PRMetadataAction,
-    explicit_metadata: bool = False,
-    prepared_changes: tuple[PreparedSubmitChange, ...],
+    explicit_metadata: bool,
     prior_reviewers: Mapping[int, list[str]],
 ) -> tuple[PRSyncPlan, ...]:
     labels, reviewers, team_reviewers = metadata
-    base_branches = (
-        bottom_base_branch,
-        *(change.branch for change in prepared_changes[:-1]),
-    )
+    base_branch = inputs.bottom_base_branch
     plans: list[PRSyncPlan] = []
-    for prepared, base_branch in zip(prepared_changes, base_branches, strict=True):
+    for prepared in inputs.prepared_changes:
         pr = prepared.pr
         plan = PRSyncPlan(
             base_branch=base_branch,
-            draft=drafts[prepared.change.change_id],
-            generated_description=generated_descriptions[prepared.change.change_id],
+            draft=inputs.drafts[prepared.change.change_id],
+            generated_description=inputs.descriptions[prepared.change.change_id],
             metadata=None,
             prepared=prepared,
         )
@@ -79,25 +69,30 @@ def plan_pr_updates(
                 ),
             )
         plans.append(plan)
+        base_branch = prepared.branch
     return tuple(plans)
 
 
 async def publish_prepared(
     run: GithubRun,
+    inputs: PublicationInputs,
     *,
-    prepared_inputs: PublicationInputs,
-    pr_plans: tuple[PRSyncPlan, ...],
-    known_targets: dict[str, CommitId],
+    metadata: PRMetadataAction,
+    prior_reviewers: Mapping[int, list[str]],
     retry_hint: ui.Message,
-    observed_stacks: tuple[GithubStack, ...],
-    trunk: ObservedTrunk,
+    explicit_metadata: bool = False,
 ) -> None:
     github_client = run.github
-    client = prepared_inputs.client
-    state = prepared_inputs.state
-    prepared_changes = tuple(plan.prepared for plan in pr_plans)
+    client = run.context.jj_client
+    trunk = inputs.trunk
+    pr_plans = _plan_pr_updates(
+        inputs,
+        metadata=metadata,
+        explicit_metadata=explicit_metadata,
+        prior_reviewers=prior_reviewers,
+    )
     retarget_prs = await predict_prs_auto_closed_by_push(
-        run, plans=pr_plans, known_targets=known_targets
+        run, plans=pr_plans, known_targets=inputs.known_targets
     )
     desired_pr_numbers = tuple(
         plan.prepared.pr.number if plan.prepared.pr is not None else None for plan in pr_plans
@@ -105,17 +100,17 @@ async def publish_prepared(
     orphaned_pr_snapshots = confirm_orphaned_pr_snapshots(
         candidates=omitted_active_stack_prs(
             desired=desired_pr_numbers,
-            observed_stacks=observed_stacks,
+            observed_stacks=inputs.observed_stacks,
         ),
         jj_client=client,
-        state=state,
+        state=inputs.state,
     )
     # An orphaned PR left the stack, so its overview belongs to the new head.
     orphaned_pr_numbers = tuple(sorted(number for number, _, _ in orphaned_pr_snapshots))
     github_stack_plan = plan_github_stack(
         desired=desired_pr_numbers,
-        is_maximal_path=prepared_inputs.is_maximal_path,
-        observed_stacks=observed_stacks,
+        is_maximal_path=inputs.is_maximal_path,
+        observed_stacks=inputs.observed_stacks,
         orphaned_pr_snapshots=orphaned_pr_snapshots,
         pr_numbers_requiring_base_update={
             pr.number
@@ -134,7 +129,7 @@ async def publish_prepared(
             expected_target=prepared.expected_remote_target,
             desired_target=prepared.change.commit_id,
         )
-        for prepared in prepared_changes
+        for prepared in inputs.prepared_changes
     )
 
     with console.spinner(description="Loading pull request comments"):
@@ -163,7 +158,7 @@ async def publish_prepared(
                 for number in desired_pr_numbers
             ),
             orphaned_comments=tuple(overview_comments[number] for number in orphaned_pr_numbers),
-            generated_stack_description=prepared_inputs.generated_stack_description,
+            generated_stack_description=inputs.stack_description,
             # A single selected PR based on another PR is still part of a larger stack.
             is_lone_pr=len(pr_plans) == 1 and pr_plans[0].base_branch == trunk.branch,
         )
@@ -175,7 +170,8 @@ async def publish_prepared(
 
     if run.dry_run:
         print_submit_preview(
-            inputs=prepared_inputs,
+            client=client,
+            trunk=inputs.stack.trunk,
             plans=pr_plans,
             github_stack_plan=github_stack_plan,
         )
@@ -192,7 +188,7 @@ async def publish_prepared(
             trunk_branch=trunk.branch,
         )
     with console.spinner(description="Pushing PR branches"):
-        prepared_inputs.client.mutate_remote_pr_branch_refs(
+        client.mutate_remote_pr_branch_refs(
             remote=run.target.remote.name,
             updates=pr_branch_ref_updates,
         )
@@ -246,7 +242,7 @@ async def publish_prepared(
             (t"Published {published}. ", error_message(error)),
             hint=(error.hint, " ", retry_hint) if error.hint is not None else retry_hint,
         ) from error
-    print_submitted_changes(inputs=prepared_inputs, changes=submitted)
+    print_submitted_changes(client=client, trunk=inputs.stack.trunk, changes=submitted)
     actions = [f"dissolved GitHub stack #{stack.number}" for stack in stacks_to_dissolve]
     if grouped is not None:
         verb = "extended" if github_stack_plan.action == "append" else "created"

@@ -10,12 +10,13 @@ from jj_stack.models.github import GithubPR
 from jj_stack.models.stack import LocalCommit
 
 from .github_stack import GithubStackPlan
-from .models import PRSyncPlan, PublicationInputs
+from .models import PRSyncPlan
 
 
 def print_submit_preview(
     *,
-    inputs: PublicationInputs,
+    client: JjClient,
+    trunk: LocalCommit,
     plans: tuple[PRSyncPlan, ...],
     github_stack_plan: GithubStackPlan,
 ) -> None:
@@ -34,8 +35,8 @@ def print_submit_preview(
     elif github_stack_plan.creates_stack(len(plans)):
         actions.append(f"would create a GitHub stack with {len(plans)} PRs")
     print_submit_rows(
-        client=inputs.client,
-        trunk=inputs.stack.trunk,
+        client=client,
+        trunk=trunk,
         rows=tuple((plan.prepared.change, _preview_summary(plan)) for plan in plans),
         heading="Dry run: planned changes:",
     )
@@ -46,7 +47,8 @@ def print_submit_preview(
 
 def print_submitted_changes(
     *,
-    inputs: PublicationInputs,
+    client: JjClient,
+    trunk: LocalCommit,
     changes: tuple[tuple[PRSyncPlan, GithubPR], ...],
 ) -> None:
     rows: list[tuple[LocalCommit, ui.Message]] = []
@@ -60,8 +62,8 @@ def print_submitted_changes(
         parts.append(label if plan.action == "created" else t"{label} {plan.action}")
         rows.append((plan.prepared.change, ui.join(lambda part: part, parts)))
     print_submit_rows(
-        client=inputs.client,
-        trunk=inputs.stack.trunk,
+        client=client,
+        trunk=trunk,
         rows=tuple(rows),
         heading="Submitted changes:",
     )
