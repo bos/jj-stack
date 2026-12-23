@@ -138,18 +138,23 @@ def prepare_descriptions(
         for change in stack.changes
         if change.change_id in state.prs
     }
+    if not submitted:
+        return DescriptionSources(template, generated, overview, {})
+
     versions = client.change_versions(
         (*submitted.values(), *(change.commit_id for change in stack.changes))
     )
     held = {version.commit_id for version in versions}
-    submitted_descriptions = {
-        change_id: frozenset(
-            version.description for version in versions if version.change_id == change_id
-        )
-        for change_id, commit_id in submitted.items()
-        if commit_id in held
+    # A baseline absent from the local repo gives us no evidence of external edits.
+    recorded: dict[ChangeId, set[str]] = {
+        change_id: set() for change_id, commit_id in submitted.items() if commit_id in held
     }
-    return DescriptionSources(template, generated, overview, submitted_descriptions)
+    for version in versions:
+        if version.change_id in recorded:
+            recorded[version.change_id].add(version.description)
+    return DescriptionSources(
+        template, generated, overview, {key: frozenset(texts) for key, texts in recorded.items()}
+    )
 
 
 def preflight_publication_stack(client: JjClient, stack: LocalStack) -> None:
