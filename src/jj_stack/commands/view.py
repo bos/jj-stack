@@ -45,7 +45,7 @@ from jj_stack.formatting import (
 )
 from jj_stack.github.error_messages import remote_and_github_unavailable_messages
 from jj_stack.github.resolution import GithubRepoAddress
-from jj_stack.identifiers import CommitId, is_change_id_prefix, short_change_id
+from jj_stack.identifiers import is_change_id_prefix, short_change_id
 from jj_stack.jj.client import (
     JjCommandError,
     divergent_change_id_from_error,
@@ -72,8 +72,7 @@ from jj_stack.stack.status import (
     observe_status,
 )
 
-_SUMMARY_SECTION_HEAD_COUNT = 3
-_SUMMARY_SECTION_TAIL_COUNT = 3
+_SUMMARY_END_SIZE = 3
 
 HELP = "Check the PR status of one or more jj stacks"
 
@@ -375,85 +374,58 @@ def _render_prepared_status(
 ) -> None:
     warning_lines = _warn_about_unavailable_github(result)
 
+    trunk = prepared_status.stack.base_parent
     if not prepared_status.stack.changes:
-        _emit_lines(
-            render_empty_status_lines(
-                prepared_status=prepared_status,
-            )
-        )
+        blocks = render_commit_blocks(client=prepared_status.client, changes=(trunk,))
+        _emit_lines(render_trunk_status_lines(blocks[trunk.commit_id]))
+        console.output("The selected stack has no changes to show.", soft_wrap=True)
         return
 
+    rows = _summary_rows(result.changes, verbose=verbose, leading_separator=bool(warning_lines))
+    visible = tuple(row for row in rows if isinstance(row, StackStatusChange))
     with console.spinner(description="Rendering jj log"):
-        prerendered_blocks = render_commit_blocks(
-            client=prepared_status.client,
-            changes=(*result.changes, prepared_status.stack.base_parent),
-        )
-    _emit_lines(
-        render_status_summary_lines(
-            result=result,
-            leading_separator=bool(warning_lines),
-            verbose=verbose,
-            prerendered_blocks=prerendered_blocks,
-        )
-    )
-    _emit_lines(
-        render_trunk_status_lines(
-            prerendered_blocks[prepared_status.stack.base_parent.commit_id],
-        )
-    )
+        blocks = render_commit_blocks(client=prepared_status.client, changes=(*visible, trunk))
+    for row in rows:
+        if isinstance(row, StackStatusChange):
+            summary = _format_status_summary(row, repo=result.github_repo)
+            _emit_lines(render_commit_lines(blocks[row.commit_id], suffix=summary))
+        else:
+            console.output(row, soft_wrap=True)
+    _emit_lines(render_trunk_status_lines(blocks[trunk.commit_id]))
     if (behind := stack_behind(change.state for change in reversed(result.changes))) is not None:
         count, branch = behind
         commits = "commit" if count == 1 else "commits"
         _emit_lines((t"The stack is {count} {commits} behind {ui.bookmark(branch)}.",))
-    _emit_lines(
-        render_status_advisory_lines(
-            result=result,
-        )
-    )
+    _emit_lines(render_status_advisory_lines(result=result))
 
 
-def render_status_summary_lines(
-    *,
-    leading_separator: bool,
-    result: StatusResult,
-    verbose: bool,
-    prerendered_blocks: dict[CommitId, tuple[str, ...]],
-) -> tuple[ui.Renderable, ...]:
-    """Render capped submitted and unsubmitted summaries before the trunk row."""
+def _summary_rows(
+    changes: tuple[StackStatusChange, ...], *, verbose: bool, leading_separator: bool
+) -> list[ui.Message | StackStatusChange]:
+    """Choose the visible rows before paying for a jj log invocation per change."""
 
-    unsubmitted_changes = tuple(change for change in result.changes if change.tracked is None)
-    submitted_changes = tuple(change for change in result.changes if change.tracked is not None)
-
-    lines: list[ui.Renderable] = []
-    unsubmitted_lines = _render_summary_section(
-        "Unsubmitted stack",
-        include_leading_separator=leading_separator,
-        changes=unsubmitted_changes,
-        verbose=verbose,
-        renderer=lambda change: _render_summary_change_lines(
-            change=change,
-            repo=result.github_repo,
-            prerendered_blocks=prerendered_blocks,
-        ),
-    )
-    lines.extend(unsubmitted_lines)
-
-    submitted_lines = _render_summary_section(
-        _render_submitted_section_title(submitted_changes),
-        include_leading_separator=False,
-        changes=submitted_changes,
-        verbose=verbose,
-        renderer=lambda change: _render_summary_change_lines(
-            change=change,
-            repo=result.github_repo,
-            prerendered_blocks=prerendered_blocks,
-        ),
-    )
-    if submitted_lines:
-        if lines:
-            lines.append("")
-        lines.extend(submitted_lines)
-    return tuple(lines)
+    unsubmitted = tuple(change for change in changes if change.tracked is None)
+    submitted = tuple(change for change in changes if change.tracked is not None)
+    rows: list[ui.Message | StackStatusChange] = []
+    for title, section, prepend_blank in (
+        ("Unsubmitted stack", unsubmitted, leading_separator),
+        (_render_submitted_section_title(submitted), submitted, False),
+    ):
+        if not section and not verbose:
+            continue
+        if rows or prepend_blank:
+            rows.append("")
+        rows.append(f"{title}:" if isinstance(title, str) else t"{title}:")
+        omitted = len(section) - 2 * _SUMMARY_END_SIZE
+        if not section:
+            rows.append("  (none)")
+        elif verbose or omitted <= 1:
+            rows.extend(section)
+        else:
+            rows.extend(section[:_SUMMARY_END_SIZE])
+            rows.append(f"   ... {omitted} changes omitted ...")
+            rows.extend(section[-_SUMMARY_END_SIZE:])
+    return rows
 
 
 def render_trunk_status_lines(
@@ -464,58 +436,6 @@ def render_trunk_status_lines(
     if len(raw_lines) > 1 and Text.from_ansi(raw_lines[-1]).plain.strip() in {"|", "│", "┃"}:
         return raw_lines[:-1]
     return raw_lines
-
-
-def render_empty_status_lines(
-    *,
-    prepared_status: PreparedLocalStack,
-) -> tuple[ui.Renderable, ...]:
-    """Render the empty-stack footer and explanation."""
-
-    trunk = prepared_status.stack.base_parent
-    blocks = render_commit_blocks(client=prepared_status.client, changes=(trunk,))
-    return (
-        *render_trunk_status_lines(
-            blocks[trunk.commit_id],
-        ),
-        "The selected stack has no changes to show.",
-    )
-
-
-def _render_summary_section(
-    title: ui.Message,
-    *,
-    include_leading_separator: bool,
-    changes: tuple[StackStatusChange, ...],
-    renderer: Callable[[StackStatusChange], tuple[ui.Renderable, ...]],
-    verbose: bool,
-) -> tuple[ui.Renderable, ...]:
-    """Render one capped summary section."""
-
-    if not changes and not verbose:
-        return ()
-
-    heading: ui.Message = f"{title}:" if isinstance(title, str) else t"{title}:"
-    lines: list[ui.Renderable] = [heading]
-    if include_leading_separator:
-        lines.insert(0, "")
-    if not changes:
-        lines.append("  (none)")
-        return tuple(lines)
-
-    rendered = [renderer(change) for change in changes]
-    if verbose or len(rendered) <= _SUMMARY_SECTION_HEAD_COUNT + _SUMMARY_SECTION_TAIL_COUNT + 1:
-        for block in rendered:
-            lines.extend(block)
-        return tuple(lines)
-
-    omitted = len(rendered) - _SUMMARY_SECTION_HEAD_COUNT - _SUMMARY_SECTION_TAIL_COUNT
-    for block in rendered[:_SUMMARY_SECTION_HEAD_COUNT]:
-        lines.extend(block)
-    lines.append(f"   ... {omitted} changes omitted ...")
-    for block in rendered[-_SUMMARY_SECTION_TAIL_COUNT:]:
-        lines.extend(block)
-    return tuple(lines)
 
 
 def _render_submitted_section_title(changes: tuple[StackStatusChange, ...]) -> ui.Message:
@@ -708,28 +628,11 @@ def render_status_advisory_lines(
     )
 
 
-def _render_summary_change_lines(
-    *,
-    change: StackStatusChange,
-    repo: GithubRepoAddress | None,
-    prerendered_blocks: dict[CommitId, tuple[str, ...]],
-) -> tuple[ui.Renderable, ...]:
-    """Render one change inside a submitted or unsubmitted summary section."""
-
-    summary = _format_status_summary(change, repo=repo)
-    if summary == "not submitted":
-        summary = None
-    return render_commit_lines(
-        prerendered_blocks[change.commit_id],
-        suffix=summary,
-    )
-
-
 def _format_status_summary(
     change: StackStatusChange,
     *,
     repo: GithubRepoAddress | None,
-) -> ui.Message:
+) -> ui.Message | None:
     report = report_change(change.state)
     pr = change.pr
     if pr is not None:
@@ -757,8 +660,10 @@ def _format_status_summary(
         summary = format_pr_label(
             change.tracked.pr_identity.pr_number, prefix="saved ", repo=repo
         )
-    else:
+    elif report.problem is not None or report.divergent:
         summary = "not submitted"
+    else:
+        return None
     if report.problem is not None:
         summary = t"{summary}, {status_label(report.problem)}"
     if report.divergent:

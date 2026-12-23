@@ -455,6 +455,36 @@ def test_view_reports_missing_git_remote_for_local_only_repo(
     assert "Unsubmitted stack:" in captured.out
 
 
+def test_view_caps_long_sections_but_verbose_shows_every_change(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    repo, fake_repo = init_fake_github_repo_with_submitted_feature(tmp_path)
+    config_path = configure_submit_environment(monkeypatch, tmp_path, fake_repo)
+    for index in range(8):
+        commit_file(repo, f"local {index}", f"local-{index}.txt")
+
+    # Each rendered block costs a jj log subprocess, including the base commit.
+    rendered = []
+    render = JjClient.render_commit_log_lines
+
+    def record_render(self, change, *, color_when):
+        rendered.append(change.commit_id)
+        return render(self, change, color_when=color_when)
+
+    monkeypatch.setattr(JjClient, "render_commit_log_lines", record_render)
+
+    assert run_main(repo, config_path, "view") == 0
+    summary = capsys.readouterr().out
+    assert len(rendered) == 8  # Six local changes, the submitted change and the base.
+    assert "2 changes omitted" in summary
+    assert "local 4" not in summary and "local 3" not in summary
+    assert summary.index("local 5") < summary.index("local 2") < summary.index("feature 1")
+
+    assert run_main(repo, config_path, "view", "--verbose") == 0
+    verbose = capsys.readouterr().out
+    assert all(f"local {index}" in verbose for index in range(8))
+
+
 def test_view_renders_base_parent_for_stack_forked_from_trunk_ancestor(
     tmp_path: Path,
     monkeypatch,

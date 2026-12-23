@@ -111,6 +111,7 @@ def test_reporting_prefers_required_review_but_preserves_specific_merge_warnings
         ),
         view_module._format_status_summary(change, repo=None),
     ):
+        assert rendered is not None
         summary = ui_module.plain_text(rendered)
         assert "needs review" in summary
         assert "merge blocked" not in summary
@@ -325,7 +326,9 @@ def test_reporting_surfaces_broken_links_before_suggesting_submit(
             states=(change.state,),
         )
     )
-    assert label in ui_module.plain_text(view_module._format_status_summary(change, repo=None))
+    rendered = view_module._format_status_summary(change, repo=None)
+    assert rendered is not None
+    assert label in ui_module.plain_text(rendered)
     advisory = " ".join(
         " ".join(line.split())
         for line in _render_lines(
