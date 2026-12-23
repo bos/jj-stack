@@ -29,7 +29,7 @@ import jj_stack.commands.merge.wait as wait_module
 from jj_stack.commands.submit.default_pr_text import default_pr_body
 from jj_stack.errors import CliError, DriftError, UnsupportedStackError
 from jj_stack.identifiers import ChangeId
-from jj_stack.jj.client import JjClient
+from jj_stack.jj.client import JjClient, change_ids_revset
 from jj_stack.models.tracking import PRIdentity, SubmittedBaseline, TrackedPR
 from jj_stack.state.store import TrackingStore
 from tests.integration.submit_command_helpers import configure_submit_environment, run_main
@@ -1265,13 +1265,17 @@ class StackMachine(RuleBasedStateMachine):
             self.paths.pop(index)
 
     def check_removed(self, label: str) -> None:
-        copies = self.jj.query_commits_by_change_ids((self.ids[label],))[self.ids[label]]
-        assert not copies or (
-            len(copies) == 1
-            and copies[0].immutable
-            and not copies[0].divergent
-            and copies[0].commit_id == self.pr(label).merge_commit_sha
+        # A retargeted child can land its parent by rebase before the parent's own PR
+        # merges. The immutable copy then precedes that PR's merge commit.
+        merge_commit = self.pr(label).merge_commit_sha
+        assert merge_commit is not None
+        copies = self.jj.query_commits_with_membership(
+            change_ids_revset((self.ids[label],)),
+            membership_revsets=(f"::{merge_commit}",),
         )
+        assert len(copies) <= 1
+        for copy, (landed,) in copies:
+            assert landed and copy.immutable and not copy.divergent, copy
 
     def cleanup_label(self, label: str) -> None:
         pr = self.pr(label)

@@ -114,6 +114,16 @@ def test_merging_a_reshaped_stack_one_pr_at_a_time_follows_github_rewrites(
     machine.sync_path(0)
 
 
+def test_sync_all_cleans_up_a_parent_that_landed_with_its_retargeted_child(
+    machine: StackMachine,
+) -> None:
+    machine.start(size=2, submitted=True)
+    machine.drift("pr_base_retargeted", "c2")
+    machine.merge_on_server("c2", "rebase")
+    machine.merge_on_server("c1", "squash")
+    machine.sync_all_paths()
+
+
 def test_sync_all_finishes_a_merged_pr_left_by_an_interrupted_sync(
     machine: StackMachine,
 ) -> None:
