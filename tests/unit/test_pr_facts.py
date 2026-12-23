@@ -13,10 +13,12 @@ from jj_stack.concurrency import wait_for_read_tasks
 from jj_stack.config import AppConfig
 from jj_stack.github.client import GithubClient, GithubClientError
 from jj_stack.github.resolution import GithubRepoAddress
+from jj_stack.identifiers import ChangeId, CommitId
 from jj_stack.jj.client import JjClient
-from jj_stack.models.tracking import TrackingState
+from jj_stack.models.tracking import SubmittedBaseline, TrackedPR, TrackingState
 from jj_stack.stack.pr_facts import observe_prs
 from jj_stack.state.store import TrackingStore
+from tests.support.tracking import make_pr_identity
 
 
 @pytest.mark.parametrize("failure", ("request", "outer_batch", "cancellation"))
@@ -32,6 +34,11 @@ def test_failed_observation_finishes_reads_and_local_worker_before_returning(
         config=AppConfig(),
         jj_client=jj_client,
         state_store=TrackingStore(tmp_path / "state.json"),
+    )
+    change_id = ChangeId("change")
+    tracked = TrackedPR(
+        pr_identity=make_pr_identity(head_ref="feature"),
+        submitted_baseline=SubmittedBaseline(commit_id=CommitId("submitted")),
     )
     github = Mock(spec=GithubClient)
     github.repo = GithubRepoAddress(owner="owner", repo="repo")
@@ -70,11 +77,11 @@ def test_failed_observation_finishes_reads_and_local_worker_before_returning(
             github.get_prs_by_numbers.return_value = {}
         observing = asyncio.create_task(
             observe_prs(
-                change_ids=(),
+                change_ids=(change_id,),
                 context=context,
                 github_client=github,
                 remote_name="origin",
-                state=TrackingState(),
+                state=TrackingState(prs={change_id: tracked}),
             )
         )
         if failure != "request":

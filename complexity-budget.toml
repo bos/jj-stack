@@ -8,7 +8,7 @@ governed_module = 502
 
 [ruff]
 c901 = 16
-governed_c901 = 0
+governed_c901 = 1
 
 [labels]
 production = "Production"

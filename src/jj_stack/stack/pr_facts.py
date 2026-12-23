@@ -51,6 +51,14 @@ async def observe_prs(
         if (tracked := state.prs.get(change_id)) is not None
     }
     repo = github_client.repo
+    if not tracked_prs:
+        return RepoFacts(
+            github_repo=github_repo_snapshot or await github_client.get_repo(),
+            prs_by_base={},
+            repo=repo,
+            prs={},
+        )
+
     known_identities = tuple(tracked.pr_identity for tracked in tracked_prs.values())
     head_refs = tuple(dict.fromkeys(identity.head_ref for identity in known_identities))
     pr_numbers = tuple(dict.fromkeys(identity.pr_number for identity in known_identities))
@@ -65,12 +73,12 @@ async def observe_prs(
 
     numbered = asyncio.create_task(github_client.get_prs_by_numbers(pr_numbers=pr_numbers))
     by_head = by_base = targets = None
-    if branch_reads == "targets_and_prs" and head_refs:
+    if branch_reads == "targets_and_prs":
         by_head = asyncio.create_task(
             github_client.get_open_prs_by_head_refs(head_refs=head_refs)
         )
         by_base = asyncio.create_task(github_client.get_prs_by_base_refs(base_refs=head_refs))
-    if branch_reads != "none" and head_refs:
+    if branch_reads != "none":
         targets = asyncio.create_task(github_client.get_branch_targets(branches=head_refs))
     github_repo = github_repo_snapshot or asyncio.create_task(github_client.get_repo())
 
