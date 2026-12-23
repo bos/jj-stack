@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import textwrap
 from argparse import SUPPRESS, Action, ArgumentParser, _ActionsContainer, _SubParsersAction
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from html import escape
 from string.templatelib import Template
@@ -40,6 +40,8 @@ class HelpCommand:
 
     name: str
     summary: str
+    description: str | None
+    aliases: tuple[str, ...] = ()
     hidden: bool = False
 
 
@@ -89,7 +91,6 @@ def emit_top_level_help(
     parser: ArgumentParser,
     *,
     groups: Sequence[tuple[str, tuple[HelpCommand, ...]]],
-    aliases: Mapping[str, tuple[str, ...]],
     include_hidden: bool,
 ) -> None:
     console.output(
@@ -112,7 +113,9 @@ def emit_top_level_help(
             title,
             tuple(
                 (
-                    ui.cmd(_command_label(entry, aliases, include_aliases=include_hidden)),
+                    ui.cmd(
+                        ", ".join((entry.name, *entry.aliases)) if include_hidden else entry.name
+                    ),
                     normalized_help_text(entry.summary),
                 )
                 for entry in visible_entries
@@ -178,7 +181,6 @@ def render_website_reference(
     parser: ArgumentParser,
     *,
     groups: Sequence[tuple[str, tuple[HelpCommand, ...]]],
-    aliases: Mapping[str, tuple[str, ...]],
 ) -> str:
     """Render every command's help as the body of the website's CLI reference page."""
 
@@ -187,23 +189,16 @@ def render_website_reference(
         lines,
         parser,
         groups=groups,
-        aliases=aliases,
     )
     lines.extend(("", "## Commands"))
     subparsers = next(
         action for action in parser._actions if isinstance(action, _SubParsersAction)
     )
     for title, entries in groups:
-        command_parsers = tuple((entry, subparsers.choices[entry.name]) for entry in entries)
-        if command_parsers:
+        if entries:
             lines.extend(("", f"### {title}"))
-            for entry, child_parser in command_parsers:
-                _append_markdown_command(
-                    lines,
-                    child_parser,
-                    name=entry.name,
-                    aliases=aliases.get(entry.name, ()),
-                )
+            for entry in entries:
+                _append_markdown_command(lines, subparsers.choices[entry.name], entry)
     return "\n".join(lines).rstrip() + "\n"
 
 
@@ -212,7 +207,6 @@ def _append_markdown_overview(
     parser: ArgumentParser,
     *,
     groups: Sequence[tuple[str, tuple[HelpCommand, ...]]],
-    aliases: Mapping[str, tuple[str, ...]],
 ) -> None:
     lines.extend(
         (
@@ -226,7 +220,7 @@ def _append_markdown_overview(
 
     for title, entries in groups:
         if entries:
-            lines.extend(("", f"### {title}", "", _command_list_html(entries, aliases)))
+            lines.extend(("", f"### {title}", "", _command_list_html(entries)))
 
     options = _top_level_option_actions(parser, include_hidden=True)
     if options:
@@ -234,25 +228,14 @@ def _append_markdown_overview(
 
 
 def _append_markdown_command(
-    lines: list[str],
-    parser: ArgumentParser,
-    *,
-    name: str,
-    aliases: Sequence[str],
+    lines: list[str], parser: ArgumentParser, entry: HelpCommand
 ) -> None:
-    lines.extend(("", f"#### {name}"))
-    if aliases:
-        alias_html = ", ".join(
-            f'<code class="cli-alias">{escape(alias)}</code>' for alias in aliases
-        )
-        lines.extend(("", f'<p class="cli-aliases"><strong>Aliases:</strong> {alias_html}</p>'))
+    lines.extend(("", f"#### {entry.name}"))
+    if entry.aliases:
+        lines.extend(("", f'<p class="cli-aliases">{_aliases_html(entry)}</p>'))
     lines.extend(("", _usage_html(parser, _markdown_command_usage_message(parser))))
-    if parser.description:
-        description = parser.description
-        if aliases:
-            spelled = ", ".join(f"jj-stack {alias}" for alias in aliases)
-            description = description.removesuffix(f"\n\nAlso spelled {spelled}.")
-        lines.extend(("", _description_html(description)))
+    if entry.description:
+        lines.extend(("", _description_html(entry.description)))
 
     positionals = _visible_actions(parser._positionals._group_actions)
     if positionals:
@@ -272,22 +255,20 @@ def _help_sections(parser: ArgumentParser) -> tuple[HelpSection, ...]:
     return getattr(parser, _HELP_SECTIONS_ATTRIBUTE, ())
 
 
-def _command_list_html(
-    entries: Sequence[HelpCommand],
-    aliases: Mapping[str, tuple[str, ...]],
-) -> str:
+def _aliases_html(entry: HelpCommand) -> str:
+    labels = ", ".join(
+        f'<code class="cli-alias">{escape(alias)}</code>' for alias in entry.aliases
+    )
+    return f"<strong>Aliases:</strong> {labels}"
+
+
+def _command_list_html(entries: Sequence[HelpCommand]) -> str:
     rows = []
     for entry in entries:
         label = f'<code class="cli-command">{escape(entry.name)}</code>'
-        entry_aliases = aliases.get(entry.name, ())
-        alias_note = ""
-        if entry_aliases:
-            alias_labels = ", ".join(
-                f'<code class="cli-alias">{escape(alias)}</code>' for alias in entry_aliases
-            )
-            alias_note = (
-                f'<span class="cli-aliases"><strong>Aliases:</strong> {alias_labels}</span>'
-            )
+        alias_note = (
+            f'<span class="cli-aliases">{_aliases_html(entry)}</span>' if entry.aliases else ""
+        )
         rows.append(
             f'<div class="cli-reference-row"><dt>{label}</dt>'
             f"<dd>{_inline_help_html(normalized_help_text(entry.summary))}{alias_note}</dd></div>"
@@ -477,18 +458,6 @@ def _usage_html(parser: ArgumentParser, usage: ui.Message | str) -> str:
         match_index += 1
     parts.append(escape(text[last_index:]))
     return '<pre class="cli-synopsis"><code>' + "".join(parts) + "</code></pre>"
-
-
-def _command_label(
-    entry: HelpCommand,
-    aliases: Mapping[str, tuple[str, ...]],
-    *,
-    include_aliases: bool,
-) -> str:
-    entry_aliases = aliases.get(entry.name, ())
-    if not include_aliases or not entry_aliases:
-        return entry.name
-    return ", ".join((entry.name, *entry_aliases))
 
 
 def _top_level_usage_message(*, include_hidden: bool) -> ui.Message:

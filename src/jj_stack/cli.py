@@ -106,48 +106,45 @@ _TOP_LEVEL_HELP_GROUPS: tuple[tuple[str, tuple[HelpCommand, ...]], ...] = (
     (
         "Core commands",
         (
-            HelpCommand("submit", submit_command.HELP),
-            HelpCommand("view", view_command.HELP),
-            HelpCommand("list", list_command.HELP),
-            HelpCommand("merge", merge_command.HELP),
-            HelpCommand("sync", sync_command.HELP),
+            HelpCommand("submit", submit_command.HELP, submit_command.__doc__, aliases=("sub",)),
+            HelpCommand(
+                "view", view_command.HELP, view_command.__doc__, aliases=("status", "st", "v")
+            ),
+            HelpCommand("list", list_command.HELP, list_command.__doc__, aliases=("ls",)),
+            HelpCommand("merge", merge_command.HELP, merge_command.__doc__),
+            HelpCommand("sync", sync_command.HELP, sync_command.__doc__),
         ),
     ),
     (
         "Support commands",
         (
-            HelpCommand("unstack", unstack_command.HELP),
-            HelpCommand("cleanup", cleanup_command.HELP),
-            HelpCommand("checkout", checkout_command.HELP),
-            HelpCommand("doctor", doctor_command.HELP),
-            HelpCommand("in-use", in_use_command.HELP),
+            HelpCommand("unstack", unstack_command.HELP, unstack_command.__doc__),
+            HelpCommand("cleanup", cleanup_command.HELP, cleanup_command.__doc__),
+            HelpCommand("checkout", checkout_command.HELP, checkout_command.__doc__),
+            HelpCommand("doctor", doctor_command.HELP, doctor_command.__doc__),
+            HelpCommand("in-use", in_use_command.HELP, in_use_command.__doc__),
         ),
     ),
     (
         "Advanced repair",
-        (HelpCommand("relink", relink_command.HELP, hidden=True),),
+        (HelpCommand("relink", relink_command.HELP, relink_command.__doc__, hidden=True),),
     ),
     (
         "Configuration",
-        (HelpCommand("completion", _COMPLETION_HELP, hidden=True),),
+        (HelpCommand("completion", _COMPLETION_HELP, _COMPLETION_DESCRIPTION, hidden=True),),
     ),
     (
         "Help",
-        (HelpCommand("help", _HELP_HELP, hidden=True),),
+        (HelpCommand("help", _HELP_HELP, _HELP_DESCRIPTION, hidden=True),),
     ),
 )
 _PR_OPTION_STRINGS = ("-p", "--pull-request")
-_COMMAND_ALIASES: dict[str, tuple[str, ...]] = {
-    "submit": ("sub",),
-    "view": ("status", "st", "v"),
-    "list": ("ls",),
-}
-_KNOWN_COMMANDS = frozenset(
-    name
+_COMMANDS = {
+    name: entry
     for _, entries in _TOP_LEVEL_HELP_GROUPS
     for entry in entries
-    for name in (entry.name, *_COMMAND_ALIASES.get(entry.name, ()))
-)
+    for name in (entry.name, *entry.aliases)
+}
 
 
 class _TopLevelArgumentParser(ArgumentParser):
@@ -250,12 +247,9 @@ def build_parser() -> ArgumentParser:
         dest="command",
         parser_class=_CommandArgumentParser,
     )
-    submit_parser = _add_revset_command(
+    submit_parser = _add_command_parser(
         subcommands,
         command="submit",
-        aliases=_COMMAND_ALIASES["submit"],
-        help_text=normalized_help_text(submit_command.HELP),
-        description_text=submit_command.__doc__ or "",
         handler=lambda args: submit_command.submit(
             global_options=args.global_options, options=_forward_handler(SubmitOptions)(args)
         ),
@@ -401,9 +395,6 @@ def build_parser() -> ArgumentParser:
     view_parser = _add_command_parser(
         subcommands,
         command="view",
-        aliases=_COMMAND_ALIASES["view"],
-        help_text=normalized_help_text(view_command.HELP),
-        description_text=view_command.__doc__ or "",
         handler=_forward_handler(view_command.view),
     )
     view_parser.set_defaults(selectors=())
@@ -445,9 +436,6 @@ def build_parser() -> ArgumentParser:
     list_parser = _add_command_parser(
         subcommands,
         command="list",
-        aliases=list(_COMMAND_ALIASES["list"]),
-        help_text=normalized_help_text(list_command.HELP),
-        description_text=list_command.__doc__ or "",
         handler=_forward_handler(list_command.list_),
     )
     list_parser.add_argument(
@@ -460,8 +448,6 @@ def build_parser() -> ArgumentParser:
     relink_parser = _add_command_parser(
         subcommands,
         command="relink",
-        help_text=normalized_help_text(relink_command.HELP),
-        description_text=relink_command.__doc__ or "",
         handler=_forward_handler(relink_command.relink),
     )
     add_help_argument(relink_parser, "pr", metavar="PR", help="Pull request number or URL")
@@ -491,11 +477,9 @@ def build_parser() -> ArgumentParser:
             t"{ui.cmd('jj-stack submit')} overwrites it with the local change"
         ),
     )
-    merge_parser = _add_revset_command(
+    merge_parser = _add_command_parser(
         subcommands,
         command="merge",
-        help_text=normalized_help_text(merge_command.HELP),
-        description_text=merge_command.__doc__ or "",
         handler=_forward_handler(merge_command.merge),
         revset_help=(
             t"Stack head to merge; defaults to {ui.revset('@')} when the working-copy change "
@@ -533,11 +517,9 @@ def build_parser() -> ArgumentParser:
             t"{ui.metavar('rebase')}, or {ui.metavar('squash')}"
         ),
     )
-    unstack_parser = _add_revset_command(
+    unstack_parser = _add_command_parser(
         subcommands,
         command="unstack",
-        help_text=normalized_help_text(unstack_command.HELP),
-        description_text=unstack_command.__doc__ or "",
         handler=_forward_handler(unstack_command.unstack),
         revset_help=(
             t"Stack head to unstack; defaults to {ui.revset('@')} when the "
@@ -572,8 +554,6 @@ def build_parser() -> ArgumentParser:
     checkout_parser = _add_command_parser(
         subcommands,
         command="checkout",
-        help_text=normalized_help_text(checkout_command.HELP),
-        description_text=checkout_command.__doc__ or "",
         handler=_forward_handler(checkout_command.checkout),
     )
     checkout_selector = checkout_parser.add_mutually_exclusive_group(required=False)
@@ -600,11 +580,9 @@ def build_parser() -> ArgumentParser:
         help="Interactively choose a local or GitHub stack to check out",
     )
 
-    cleanup_parser = _add_revset_command(
+    cleanup_parser = _add_command_parser(
         subcommands,
         command="cleanup",
-        help_text=normalized_help_text(cleanup_command.HELP),
-        description_text=cleanup_command.__doc__ or "",
         handler=_forward_handler(cleanup_command.cleanup),
         revset_help=(
             t"Revset selecting the stack to clean up; omit it to check every "
@@ -636,11 +614,9 @@ def build_parser() -> ArgumentParser:
         ),
     )
 
-    sync_parser = _add_revset_command(
+    sync_parser = _add_command_parser(
         subcommands,
         command="sync",
-        help_text=normalized_help_text(sync_command.HELP),
-        description_text=sync_command.__doc__ or "",
         handler=_forward_handler(sync_command.sync, all_="all"),
         revset_help=(
             t"Stack head to sync; defaults to {ui.revset('@')} when the "
@@ -677,8 +653,6 @@ def build_parser() -> ArgumentParser:
     doctor_parser = _add_command_parser(
         subcommands,
         command="doctor",
-        help_text=normalized_help_text(doctor_command.HELP),
-        description_text=doctor_command.__doc__ or "",
         handler=_forward_handler(doctor_command.doctor),
     )
     doctor_parser.add_argument(
@@ -690,16 +664,12 @@ def build_parser() -> ArgumentParser:
     _add_command_parser(
         subcommands,
         command="in-use",
-        help_text=normalized_help_text(in_use_command.HELP),
-        description_text=in_use_command.__doc__ or "",
         handler=_forward_handler(in_use_command.in_use),
     )
 
     completion_parser = _add_command_parser(
         subcommands,
         command="completion",
-        help_text=_COMPLETION_HELP,
-        description_text=_COMPLETION_DESCRIPTION,
         handler=_completion_handler,
         common_options=False,
     )
@@ -721,8 +691,6 @@ def build_parser() -> ArgumentParser:
     help_parser = _add_command_parser(
         subcommands,
         command="help",
-        help_text=SUPPRESS,
-        description_text=_HELP_DESCRIPTION,
         handler=_help_handler,
         common_options=False,
     )
@@ -751,7 +719,6 @@ def _help_handler(args: Namespace) -> int:
             render_website_reference(
                 parser,
                 groups=_TOP_LEVEL_HELP_GROUPS,
-                aliases=_COMMAND_ALIASES,
             ),
             end="",
             soft_wrap=True,
@@ -768,7 +735,6 @@ def _help_handler(args: Namespace) -> int:
         emit_top_level_help(
             parser,
             groups=_TOP_LEVEL_HELP_GROUPS,
-            aliases=_COMMAND_ALIASES,
             include_hidden=args.all,
         )
         return 0
@@ -936,48 +902,27 @@ def _add_command_parser(
     subcommands: _SubParsersAction[Any],
     *,
     command: str,
-    aliases: Sequence[str] = (),
-    help_text: str,
-    description_text: str,
     handler: Callable[[Namespace], int],
     common_options: bool = True,
+    revset_help: ui.Message | None = None,
 ) -> ArgumentParser:
-    description = normalized_help_text(description_text)
-    if aliases:
-        spelled = ", ".join(f"jj-stack {alias}" for alias in aliases)
+    entry = _COMMANDS[command]
+    description = normalized_help_text(entry.description or "")
+    if entry.aliases:
+        spelled = ", ".join(f"jj-stack {alias}" for alias in entry.aliases)
         description = f"{description}\n\nAlso spelled {spelled}."
     parser = subcommands.add_parser(
         command,
-        aliases=list(aliases),
-        help=help_text,
+        aliases=list(entry.aliases),
+        help=SUPPRESS if command == "help" else normalized_help_text(entry.summary),
         description=description,
     )
     if common_options:
         _add_common_options(parser)
     _normalize_help_action_text(parser)
     parser.set_defaults(handler=handler)
-    return parser
-
-
-def _add_revset_command(
-    subcommands: _SubParsersAction[Any],
-    *,
-    command: str,
-    aliases: Sequence[str] = (),
-    help_text: str,
-    description_text: str,
-    handler: Callable[[Namespace], int],
-    revset_help: ui.Message | str,
-) -> ArgumentParser:
-    parser = _add_command_parser(
-        subcommands,
-        command=command,
-        aliases=aliases,
-        help_text=help_text,
-        description_text=description_text,
-        handler=handler,
-    )
-    add_help_argument(parser, "revset", nargs="?", help=revset_help)
+    if revset_help is not None:
+        add_help_argument(parser, "revset", nargs="?", help=revset_help)
     return parser
 
 
@@ -1220,13 +1165,12 @@ def _rewrite_help_args(argv: list[str]) -> list[str]:
     if starts_with_help:
         return [*globals_, "help", *(arg for arg in rest if arg not in _HELP_FLAGS)]
 
-    subcommands = _KNOWN_COMMANDS - {"help"}
     for arg in rest:
         if arg in _HELP_FLAGS:
             break
         if arg.startswith("-"):
             continue
-        if arg in subcommands:
+        if arg != "help" and arg in _COMMANDS:
             return [*globals_, "help", arg]
         return argv
 
