@@ -11,17 +11,12 @@
     let
       inherit (nixpkgs) lib;
 
-      inherit (lib)
-        convertHash
-        fromTOML
-        versionAtLeast
-        warnIf
-        ;
+      inherit (lib) fromTOML;
       inherit (lib.attrsets) genAttrs;
       inherit (lib.lists) findFirst;
       inherit (lib.meta) getExe;
       inherit (lib.sources) cleanSource;
-      inherit (lib.strings) hasSuffix makeBinPath;
+      inherit (lib.strings) makeBinPath;
       inherit (lib.trivial) readFile;
 
       forAllSystems = genAttrs [
@@ -52,73 +47,9 @@
           pkgs = nixpkgs.legacyPackages.${system};
           python3Packages = pkgs.python314Packages;
 
-          # pyproject requires `httpx2>=2.12.0,<3`, and `httpx2 2.13.1` pins `httpcore2==2.13.1`,
-          # but nixpkgs only ships 2.9.1 of both. Build the versions `uv.lock` pins with all
-          # fields so we can't drift from it.
-          #
-          # Wheels, not sdists because their sdists derive the version from git and fall back to
-          # 0.0.0, and PyPI serves new uploads only at content-addressed URLs, which
-          # `fetchPypi` cannot express.
-          uvLockedWheel =
-            name:
-            let
-              package = findFirst (p: p.name == name) (throw "uv.lock has no ${name}") uvLock.package;
-              wheel = findFirst (
-                w: hasSuffix "-py3-none-any.whl" w.url
-              ) (throw "uv.lock has no pure-python wheel for ${name}") package.wheels;
-            in
-            {
-              inherit (package) version;
-              src = pkgs.fetchurl {
-                inherit (wheel) url;
-                hash = convertHash {
-                  inherit (wheel) hash;
-                  hashAlgo = "sha256";
-                  toHashFormat = "sri";
-                };
-              };
-            };
-
-          httpcore2Locked = uvLockedWheel "httpcore2";
-
-          httpcore2 = python3Packages.buildPythonPackage {
-            pname = "httpcore2";
-            format = "wheel";
-            inherit (httpcore2Locked) version src;
-            dependencies = with python3Packages; [
-              h11
-              truststore
-            ];
-          };
-
-          httpx2Locked = uvLockedWheel "httpx2";
-
-          # `httpx2-jsfetch` is emscripten-only, so it is not a dependency here.
-          httpx2 = python3Packages.buildPythonPackage {
-            pname = "httpx2";
-            format = "wheel";
-            inherit (httpx2Locked) version src;
-            dependencies = with python3Packages; [
-              anyio
-              httpcore2
-              idna
-              truststore
-            ];
-          };
-
-          # The runtime dependency set follows `uv.lock`. Anything not in nixpkgs is overridden
-          # here; a name with no nixpkgs attribute fails evaluation instead of going missing
-          # from the build.
-          #
-          # `httpx2` is overridden only while nixpkgs lags the floor pyproject.toml sets. The
-          # warning fires once nixpkgs reaches the uv.lock version, so the override can go.
-          runtimeDependencyOverrides = {
-            httpx2 =
-              warnIf (versionAtLeast python3Packages.httpx2.version httpx2Locked.version)
-                "nixpkgs ships httpx2 ${python3Packages.httpx2.version}; this override can go"
-                httpx2;
-          };
-
+          # The runtime dependency set follows the names in `uv.lock`; versions come from nixpkgs.
+          # A name with no nixpkgs attribute fails evaluation instead of going missing from the
+          # build.
           jj-stack = python3Packages.buildPythonApplication {
             pname = pyproject.project.name;
             inherit (pyproject.project) version;
@@ -127,9 +58,7 @@
 
             build-system = [ python3Packages.hatchling ];
 
-            dependencies = map (
-              name: runtimeDependencyOverrides.${name} or python3Packages.${name}
-            ) dependencyNames;
+            dependencies = map (name: python3Packages.${name}) dependencyNames;
 
             # jj-stack shells out to jj, git (backing git repos), and gh (token lookup).
             #
